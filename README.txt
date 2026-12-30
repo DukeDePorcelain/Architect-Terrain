@@ -1,3 +1,5 @@
-Architect Terrain 1.6.2 Alpha 2 — read-only candidate probe.
-Preserves Alpha 1 anchors. No hooks, internal engine calls or terrain writes.
-Layout hypotheses: node height block +192, local table +216, terrain types +200, stride 440. Derived from inspection of KCDS 1.5.5 layout; not validated ABI for 1.5.3. Independent bounded reader. Samples regular grid, not player position; skips unloaded and lower-detail sectors. Palette names ASCII only. Results are candidates, not verified ground truth. Compare coordinates with in-game ground before any writes. ReadProcessMemory failures are rejected; concurrent streaming can still invalidate a snapshot. Log overwritten on launch. Build Windows x64 via workflow. Install only ArchitectTerrain.asi, preserve other mods.
+Architect Terrain 1.6.2 Alpha 3 - READ ONLY diagnostic.
+No engine calls, hooks, terrain writes, or changes to Grass/FreeCam/PAK.
+Exact WHGame.dll inspected SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2.
+Disassembly RVA 44538c confirms grid indexing; 4a231c confirms node offsets C0/C4/C8/D0/D2 and height shift 20; 21dd268 confirms nonzero LOD path and coordinate right shifts. Runtime anchor checks added. Grid size relation (64 >> lod)+1 is a hypothesis; rejected headers are logged. Material slots and weights remain candidates. Samples are lattice vertices, not interpolated player height. Scans all sectors, caps detailed samples; repeated reads reduce but do not eliminate races. No runtime proof until tested in game. Alpha2 palette logic retained.
+Build workflow Architect Terrain Windows x64, artifact Architect-Terrain-1.6.2-Alpha3-Win64.

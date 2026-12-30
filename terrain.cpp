@@ -13,7 +13,7 @@ static bool match(uintptr_t p,const char* hex){unsigned char b[128];size_t n=str
 #include "probe.hpp"
 static DWORD WINAPI run(void*){
  wchar_t path[MAX_PATH]; if(!GetModuleFileNameW(self,path,MAX_PATH))return 0; auto slash=wcsrchr(path,L'\\');if(!slash)return 0;wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrain.log"); FILE* f=nullptr;if(_wfopen_s(&f,path,L"w"))return 0;
- fprintf(f,"ArchitectTerrain 1.6.2 Alpha 2 | READ ONLY | no hooks or engine calls\n");fflush(f);
+ fprintf(f,"ArchitectTerrain 1.6.2 Alpha 3 | READ ONLY | no hooks or engine calls\n");fflush(f);
  uintptr_t base=0;for(int i=0;i<120&&!base;++i){base=reinterpret_cast<uintptr_t>(GetModuleHandleW(L"WHGame.dll"));if(!base)Sleep(1000);}if(!base){fprintf(f,"FAIL module missing\n");fclose(f);return 0;}
  bool ok=true;for(auto& a:anchors){bool pass=match(base+a.rva,a.hex);fprintf(f,"ANCHOR %s RVA=%08X target=%08X %s\n",a.name,a.rva,a.target,pass?"PASS":"FAIL");ok&=pass;}if(!ok){fprintf(f,"STOP incompatible code\n");fclose(f);return 0;}
  float unit=0;bool u=get(base+anchors[1].target,unit)&&std::isfinite(unit)&&unit>0&&unit<=64;fprintf(f,"UNIT candidate=%g %s\n",unit,u?"PLAUSIBLE":"FAIL");fflush(f);if(!u){fclose(f);return 0;}
