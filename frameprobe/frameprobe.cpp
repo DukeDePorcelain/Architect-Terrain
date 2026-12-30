@@ -155,14 +155,14 @@ static DWORD WINAPI run(void*){
  if(!len||len>=MAX_PATH)return 0;
  auto slash=wcsrchr(path,L'\\');if(!slash||wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrainFrameProbe.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain Alpha 10E | diagnostic vtable callbacks | no world writes | reset disabled\n");fflush(f);
+ fprintf(f,"Architect Terrain Alpha 10E Rev2 | diagnostic vtable callbacks | no world writes | reset disabled\n");fflush(f);
  for(int i=0;i<120&&!base;i++){base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!base)Sleep(1000);}
  if(!base||!verify_build(f,base)||!mesh_check(f,base)||!plan_check(f,base)||!phase_check(f,base)||!frame_check(f,base)){
   fprintf(f,"STOP unsupported or already hooked build\n");fclose(f);return 0;}
- fprintf(f,"READY Ctrl+Alt+K start one 20s session; Ctrl+Alt+L stop; no F6; no height edits\n");fflush(f);
+ fprintf(f,"READY Ctrl+Alt+Backspace start one 20s session; Ctrl+Alt+L stop; no F6; no height edits\n");fflush(f);
  bool armed=false;
  while(GetModuleHandleW(L"WHGame.dll")==reinterpret_cast<HMODULE>(base)){
-  bool down=chord('K');if(!down)armed=true;
+  bool down=chord(VK_BACK);if(!down)armed=true;
   if(focus()&&armed&&down){
    armed=false;
    World end{};

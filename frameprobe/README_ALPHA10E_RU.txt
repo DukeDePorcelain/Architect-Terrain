@@ -1,4 +1,4 @@
-ARCHITECT TERRAIN 1.6.2 ALPHA 10E — FRAME PROBE
+ARCHITECT TERRAIN 1.6.2 ALPHA 10E REV2 — FRAME PROBE
 KCD2 1.5.3, только точная сборка WHGame.dll. Экспериментальная диагностика.
 
 В игре: никаких правок высот, коллизии, травы, меша, NPC, камеры.
@@ -14,15 +14,15 @@ CCryAction::Update и CD3D9Renderer::EF_EndEf3D. Это не read-only мод.
 Не включать на важном сохранении. При сбое или RESTORE FAIL выйти из игры.
 Мод закрепляет собственный DLL-модуль до выхода; выгрузка на лету запрещена.
 
-1. Запустить Publish_Alpha10E.ps1 из распакованного архива.
+1. Запустить Publish_Alpha10E_Rev2.ps1 из распакованного архива.
 2. GitHub Actions: Architect Terrain Alpha 10E Frame Probe Windows x64.
    Workflow terrain-frameprobe.yml, branch architect-terrain-alpha10e.
-   Успешная сборка создаст Architect-Terrain-1.6.2-Alpha10E-Win64.zip.
-3. Скачать артефакт в Downloads, закрыть игру, запустить Install_Alpha10E.ps1.
+   Успешная сборка создаст Architect-Terrain-1.6.2-Alpha10E-Rev2-Win64.zip.
+3. Скачать артефакт в Downloads, закрыть игру, запустить Install_Alpha10E_Rev2.ps1.
    Проверяется SHA256 WHGame и ASI; другие ASI не заменяются.
 4. Загрузить сохранение на открытом месте. Не активировать Lab Alpha9,
    PhaseWatch 10D и другие экспериментальные тесты одновременно.
-5. Ctrl+Alt+K (один раз) — 20 секунд реального наблюдения callbacks.
+5. Ctrl+Alt+Backspace (один раз) — 20 секунд реального наблюдения callbacks.
    Двигать персонажа/камеру обычным способом, не открывать меню.
    Не нужны кольцо, подъём земли или удаление на сотни метров.
    Ctrl+Alt+L — остановка раньше срока. Потеря фокуса / смена мира —
