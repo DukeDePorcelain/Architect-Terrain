@@ -1,0 +1,30 @@
+PASS unique anchor terrain 0x3493c8c
+PASS unique anchor unit 0x354121f
+PASS unique anchor deform 0x3541419
+PASS unique anchor palette 0x486583
+PASS unique anchor roads 0x3493dc9
+PASS unique anchor height_grid 0x4a232f
+PASS unique anchor height_lod 0x21dd268
+PASS unique anchor terrain_load_call 0x3493ca1
+PASS unique anchor height_entry 0x44538c
+PASS unique anchor height_chain 0x445410
+PASS unique anchor height_decode 0x4a2384
+PASS unique anchor lod_decode 0x21dd268
+PASS RIP 0x3493ca1 -> 0x54950a0
+PASS RIP 0x3493cb2 -> 0x44538c
+PASS RIP 0x354122c -> 0x491e100
+PASS RIP 0x4453ae -> 0x491e0e8
+PASS RIP 0x445459 -> 0x4a231c
+PASS RIP 0x21dd29a -> 0x491e0fc
+PASS .data 0x491e0e8 file initializer 0.5
+PASS .data 0x491e0fc file initializer 64
+PASS .data 0x491e100 file initializer 2.0
+PASS .data 0x491e104 file initializer 1024
+PASS .data 0x54950a0 file initializer not runtime pointer
+SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+PASS unique camera/state anchor 0x393dd6
+PASS unique camera/state anchor 0x5d7a40
+PASS unique camera/state anchor 0x8672d0
+PASS unique camera/state anchor 0x9b9d04
+PASS unique camera/state anchor 0x5393c8
+PASS camera slot, state slot, RUNNING enum 13, near-frustum fields

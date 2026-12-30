@@ -1,0 +1,20 @@
+name: Architect Terrain Lab Stream Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [architect-terrain-lab-stream]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S labstream -B build-labstream -A x64
+      - run: cmake --build build-labstream --config Release
+      - run: ctest --test-dir build-labstream -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-Lab-Stream-Win64
+          path: |
+            build-labstream/Release/ArchitectTerrainLabStream.asi
+            labstream/EXPERIMENT_RU.txt
+          if-no-files-found: error
