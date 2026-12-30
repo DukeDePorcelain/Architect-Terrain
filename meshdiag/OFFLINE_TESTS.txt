@@ -1,0 +1,9 @@
+PASS native Linux C++17 test_trace: bounds, expected 36-sample +0.50m,
+     exact rollback equality, material/outside changes, invalid queue headers.
+PASS native Linux C++17 test_decode/test_height (inherited reader tests).
+PASS ASan/UBSan all three tests (leak detection disabled).
+PASS Windows-source syntax-only with local Windows API declarations.
+PASS matching supplied WHGame PE static signatures, unique in .text.
+PENDING actual Windows MSVC build / binary import check (GitHub Actions).
+PENDING in-game test and render-cache behavior. This package contains source,
+not a precompiled ASI. No engine function has been called or tested.

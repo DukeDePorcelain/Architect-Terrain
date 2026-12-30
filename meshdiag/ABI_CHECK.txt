@@ -1,0 +1,21 @@
+WHGame.dll SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+PE x64 timestamp 699C44D3 image 05B2B000.
+Inherited validated reader anchors and CSystem RUNNING state checks.
+Additional exact byte sequences (mesh_anchors.hpp) each occur once in .text
+of supplied binary. Exact RIP/call relationships checked at runtime.
+Static evidence (RVAs, Microsoft x64 ABI; no game function calls):
+3556A20: global terrain [54950A0]; 3556A2C: rcx=[terrain+238];
+3556A36: rdx=selected node; 3556A39 call 9F2A50.
+794FD5: rcx=[terrain+238]; 794FE2 call same routine.
+9F2A50: tests duplicate queue entries, invokes 9F2D1C(rcx=dispatcher,rdx=node,r8b=1,r9=pass).
+9F2AA9: waiting vector +10, end +18, capacity +20 (destructor 9F29F7).
+9F2C0B: active vector +28, end +30, capacity +38 (destructor 9F29C8).
+9F2E71: stores job pointer into node+A0; 9F2F37 pushes node on active list.
+9F2C2F: reads job pointer; two job-state counters tested; 9F2C51 calls 5214B4.
+9F2C6B: clears node+A0 after releasing job. No job objects dereferenced by trace.
+7939F1: node+E0 owner; 7939F8: owner+830 pointer (renderer-related slot).
+7939D9: node sectorShift compared with config; 793ADB branch to shared mesh creator F3FA80.
+52154D: owner+E0, node+30 and node+38 used in completion routine.
+523C08: obtains same owner, adds +830; later virtual renderer calls.
+Unproven: safe callable invalidation ABI, explicit mesh dirty flag, render LOD,
+GPU mesh contents, geometry refresh, cache eviction distances. No writes/calls.
