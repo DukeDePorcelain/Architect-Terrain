@@ -13,6 +13,7 @@
 #include <array>
 #include <chrono>
 #define AT_BUILD
+#include "bridge_win.hpp"
 #include "snapshot.hpp"
 #include "anchors.hpp"
 static_assert(sizeof(void*)==8,"x64 only");
@@ -108,14 +109,22 @@ static bool ready(Layout&l){
 static const char* status_name(ATStatus s){
  switch(s){case AT_OK:return "OK";case AT_NOT_READY:return "NOT_READY";case AT_OUTSIDE:return "OUTSIDE";case AT_UNVERIFIED:return "UNVERIFIED";case AT_CHANGED:return "CHANGED";case AT_SEAM:return "SEAM";case AT_NO_HIT:return "NO_HIT";case AT_BELOW_SURFACE:return "BELOW_SURFACE";case AT_UNSUPPORTED:return "UNSUPPORTED_LOD";case AT_BUDGET:return "BUDGET";default:return "BAD_ARGUMENT";}
 }
-static ATStatus query_height(double x,double y,double&out){
- if(!std::isfinite(x)||!std::isfinite(y))return AT_BAD_ARGUMENT;
- if(!at::inside(x,y))return AT_OUTSIDE;
+static ATStatus query_heights(const ATXY* points,uint32_t count,double*out){
+ if(!points||!out||!count||count>AT_MAX_BATCH)return AT_BAD_ARGUMENT;
+ std::array<ATXY,AT_MAX_BATCH> local{};
+ std::copy_n(points,count,local.data());
+ for(uint32_t i=0;i<count;++i){
+  if(!std::isfinite(local[i].x)||!std::isfinite(local[i].y))return AT_BAD_ARGUMENT;
+  if(!at::inside(local[i].x,local[i].y))return AT_OUTSIDE;
+ }
  Layout l{};if(!ready(l))return AT_NOT_READY;
- at::Batch<Runtime> b(runtime,l);double z=0;
- auto s=at::height_at(b,x,y,z);if(s!=AT_OK)return s;
- s=b.finish();if(s!=AT_OK){apiStatus.store(AT_NOT_READY);return s;}
- out=z;return AT_OK;
+ at::Batch<Runtime> b(runtime,l);
+ auto s=at::heights_at(b,local.data(),count,out);
+ if(s==AT_CHANGED)apiStatus.store(AT_NOT_READY);
+ return s;
+}
+static ATStatus query_height(double x,double y,double&out){
+ ATXY p{x,y};return query_heights(&p,1,&out);
 }
 static ATStatus query_cursor(at::RayHit&hit,at::Camera&c,double radius,std::array<at::Vec,at::RingPoints>*ring,ATStatus&brushStatus,double*finishMs=nullptr){
  Layout l{};if(!ready(l))return AT_NOT_READY;
@@ -141,6 +150,11 @@ extern "C" AT_API uint32_t AT_GetCursor(ATPoint*out_point){
  auto s=query_cursor(h,c,0,nullptr,dummy);if(s==AT_OK)*out_point={h.p.x,h.p.y,h.p.z,h.distance};return s;}catch(...){return AT_NOT_READY;}
 }
 extern "C" AT_API uint32_t AT_GetStatus(){try{std::lock_guard<std::mutex>g(guard);Layout l{};return ready(l)?AT_OK:AT_NOT_READY;}catch(...){return AT_NOT_READY;}}
+extern "C" AT_API uint32_t AT_GetApiVersion(){return AT_API_VERSION;}
+extern "C" AT_API uint32_t AT_GetHeights(const ATXY*points,uint32_t count,double*out_z){
+ if(!points||!out_z||!count||count>AT_MAX_BATCH)return AT_BAD_ARGUMENT;
+ try{std::lock_guard<std::mutex>g(guard);return query_heights(points,count,out_z);}catch(...){return AT_NOT_READY;}
+}
 static bool verify(FILE*f,Layout l){
  at::Batch<Runtime>b(runtime,l);
  constexpr int sectors[][2]={{0,0},{9,13},{16,23},{31,29},{37,41},{56,8},{60,60},{20,50}};
@@ -174,7 +188,7 @@ static DWORD WINAPI run(void*){
  auto slash=wcsrchr(path,L'\\');if(!slash)return 0;
  if(wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrain.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain 1.6.2 Alpha 6-7 Rev.4 | READ ONLY | SCANNER OFF | HEIGHT API v1\n");fflush(f);
+ fprintf(f,"Architect Terrain 1.6.2 Alpha 8 | READ ONLY | SCANNER OFF | HEIGHT API v2\n");fflush(f);
  uintptr_t base=0;for(int i=0;i<120&&!base;++i){base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!base)Sleep(1000);}
  if(!base){fprintf(f,"STOP WHGame.dll missing\n");fclose(f);return 0;}
  bool ok=pe_check(f,base);
@@ -183,6 +197,7 @@ static DWORD WINAPI run(void*){
  bool ripok=rip(base,0x3493ca1,3,7,0x54950a0)&&rip(base,0x3493cb2,1,5,0x44538c)&&rip(base,0x354122c,5,9,0x491e100)&&rip(base,0x4453ae,4,8,0x491e0e8)&&rip(base,0x445459,1,5,0x4a231c)&&rip(base,0x21dd29a,2,6,0x491e0fc);
  if(!ok||!ripok||!camera_static_check(f,base)){fprintf(f,"STOP unsupported binary\n");fclose(f);return 0;}
  {std::lock_guard<std::mutex> g(guard);runtime.base=base;}
+ atbridge::Bridge bridge;bridge.init(f);
  Overlay overlay;bool overlayOk=overlay.init(self);fprintf(f,"OVERLAY init=%d (ULW_ALPHA; windowed/borderless only)\n",overlayOk);
  bool enabled=false,wasT=false,wasUp=false,wasDown=false,had=false;double radius=5;Layout prior{};
  uint64_t nextVerify=0,nextCursorLog=0;int previousState=-2;bool testsDone=false;
@@ -246,6 +261,7 @@ static DWORD WINAPI run(void*){
     if(present&&apiStatus.load()==AT_OK)overlay.show(targetWindow,rect,frame,f);
     else overlay.hide();
    }catch(...){apiStatus.store(AT_NOT_READY);overlay.hide();fprintf(f,"READ ERROR exception; fail closed\n");fflush(f);Sleep(100);}
+   bridge.poll(f);
    fflush(f);Sleep(enabled?65:150);
  }
  overlay.hide();fclose(f);return 0;

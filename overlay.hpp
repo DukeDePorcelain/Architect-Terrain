@@ -1,5 +1,6 @@
 #pragma once
-#include "height_core.hpp"
+#include "overlay_bounds.hpp"
+#include <chrono>
 #include <windows.h>
 #include <cwchar>
 #include <cstdio>
@@ -14,7 +15,7 @@ class Overlay {
  HWND window=nullptr;
  HMODULE module=nullptr;
  bool ownClass=false;
- static constexpr const wchar_t* className=L"ArchitectTerrain67R3Overlay";
+ static constexpr const wchar_t* className=L"ArchitectTerrain8Overlay";
  HDC surface=nullptr;
  HBITMAP bitmap=nullptr;
  HGDIOBJ original=nullptr;
@@ -36,7 +37,7 @@ class Overlay {
  bool resize(int w,int h){
   if(w==width&&h==height&&pixels)return true;
   release();
-  if(w<320||h<200||w>8192||h>8192||uint64_t(w)*h>33554432)return false;
+  if(w<1||h<1||w>8192||h>8192||uint64_t(w)*h>33554432)return false;
   surface=CreateCompatibleDC(nullptr);if(!surface)return false;
   BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
   info.bmiHeader.biWidth=w;info.bmiHeader.biHeight=-h;
@@ -84,9 +85,13 @@ public:
    const uint64_t now=GetTickCount64();const bool report=now>=nextLog;
    if(report)nextLog=now+1000;
    int w=int(r.right-r.left),h=int(r.bottom-r.top);
-   if(!resize(w,h)){if(report)fprintf(log,"OVERLAY surface=FAIL size=%dx%d error=%lu\n",w,h,(unsigned long)GetLastError());hide();return;}
+   auto begin=std::chrono::steady_clock::now();
+   auto bounds=at::overlay_bounds(w,h,f.hit,f.points,f.visible);
+   int bw=bounds.width(),bh=bounds.height();
+   if(!resize(bw,bh)){if(report)fprintf(log,"OVERLAY surface=FAIL size=%dx%d error=%lu\n",bw,bh,(unsigned long)GetLastError());hide();return;}
+   if(!SetViewportOrgEx(surface,-bounds.left,-bounds.top,nullptr)){hide();return;}
    // 32-bit top-down BGRA DIB, fully transparent except actual drawn pixels.
-   const size_t count=size_t(w)*h;
+   const size_t count=size_t(bw)*bh;
    memset(pixels,0,count*sizeof(*pixels));
    RECT panel{16,16,std::min(w-16,760),77};
    HBRUSH bg=CreateSolidBrush(RGB(22,28,25));
@@ -121,7 +126,8 @@ public:
     pixels[i]=rgb?rgb|0xff000000u:0u;
     opaque+=rgb!=0;
    }
-   POINT dest{r.left,r.top},src{0,0};SIZE size{w,h};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+   if(!SetViewportOrgEx(surface,0,0,nullptr)){hide();return;}
+   POINT dest{r.left+bounds.left,r.top+bounds.top},src{0,0};SIZE size{bw,bh};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
    BOOL updated=UpdateLayeredWindow(window,nullptr,&dest,&size,surface,&src,0,&blend,ULW_ALPHA);
    DWORD updateError=updated?0:GetLastError();
    BOOL positioned=FALSE;DWORD positionError=0;
@@ -129,7 +135,10 @@ public:
     positioned=SetWindowPos(window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
     if(!positioned)positionError=GetLastError();
    }
-   if(report)fprintf(log,"OVERLAY update=%d error=%lu topmost=%d posError=%lu visible=%d hwnd=%p target=%d,%d %dx%d segments=%u opaque=%zu\n",int(updated),(unsigned long)updateError,int(positioned),(unsigned long)positionError,int(IsWindowVisible(window)),(void*)targetWindow,int(r.left),int(r.top),w,h,segments,opaque);
+   if(report){
+    double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+    fprintf(log,"OVERLAY update=%d error=%lu topmost=%d posError=%lu visible=%d hwnd=%p target=%d,%d %dx%d segments=%u opaque=%zu surface=%dx%d bytes=%zu render_ms=%.3f\n",int(updated),(unsigned long)updateError,int(positioned),(unsigned long)positionError,int(IsWindowVisible(window)),(void*)targetWindow,int(r.left),int(r.top),w,h,segments,opaque,bw,bh,count*4,ms);
+   }
    if(!updated||!positioned)hide();
  }
  void hide(){if(window&&IsWindowVisible(window))ShowWindow(window,SW_HIDE);}

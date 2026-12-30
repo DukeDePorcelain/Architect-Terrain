@@ -41,3 +41,14 @@ PASS: g++ C++17 -O2 -DNDEBUG test_decode/test_height.
 PASS: ASan/UBSan test_height (LSAN off).
 PASS: C++ syntax with mock Win32 declarations.
 PENDING: MSVC build and in-game overlay/sector transition validation.
+
+ALPHA 8 LOCAL TESTS
+PASS: test_decode, test_height and test_alpha8 g++ C++17 -O2 -DNDEBUG.
+PASS: all-or-nothing batch publication, shared sector reuse, invalid inputs,
+Lua log message syntax and dirty bounds.
+PASS: Lua mock round trip, stale reply refusal, map/reload cancellation,
+no-io fallback. Separate mod PAK integrity PASS.
+PASS: full translation-unit syntax with mocked Win32 declarations.
+PENDING: Windows MSVC actual compile, artifact CTest, active kcd.log read,
+Lua mod loader/IO availability, player delta, overlay timing and actual
+visibility. Source build only. Historical Rev.4 live evidence not Alpha 8.

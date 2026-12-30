@@ -29,6 +29,17 @@ template<class Source> ATStatus height_at(Source&src,double x,double y,double&z)
 // Trosky 1m LOD0: the same cap is used by Batch when certifying shared vertices.
 inline constexpr int TerrainSectorSide=64;
 inline constexpr double MaxVerifiedSeam=.11;
+// All-or-nothing read. Source::finish() revalidates the entire batch.
+template<class Source> ATStatus heights_at(Source&src,const ATXY*points,uint32_t count,double*out){
+ if(!points||!out||!count||count>AT_MAX_BATCH)return AT_BAD_ARGUMENT;
+ std::array<double,AT_MAX_BATCH> result{};
+ for(uint32_t i=0;i<count;++i){
+  if(!std::isfinite(points[i].x)||!std::isfinite(points[i].y))return AT_BAD_ARGUMENT;
+  auto st=height_at(src,points[i].x,points[i].y,result[i]);if(st!=AT_OK)return st;
+ }
+ auto st=src.finish();if(st!=AT_OK)return st;
+ std::copy_n(result.data(),count,out);return AT_OK;
+}
 struct RayHit {Vec p;double distance=0;bool seamTransition=false;};
 template<class Source> ATStatus raycast(Source&src,Vec o,Vec d,double limit,RayHit&out){
  if(!finite(o)||!normalize(d)||!std::isfinite(limit)||limit<=0||limit>200)return AT_BAD_ARGUMENT;

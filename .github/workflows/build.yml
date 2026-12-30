@@ -2,7 +2,7 @@ name: Architect Terrain Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [architect-terrain-alpha67-r4]
+    branches: [architect-terrain-alpha8]
 jobs:
   build:
     runs-on: windows-latest
@@ -11,13 +11,17 @@ jobs:
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure
+      - run: python tools/build_bridge.py
       - uses: actions/upload-artifact@v4
         with:
-          name: Architect-Terrain-1.6.2-Alpha67-Rev4-Win64
+          name: Architect-Terrain-1.6.2-Alpha8-Win64
           path: |
             build/Release/ArchitectTerrain.asi
             README.txt
+            README_ALPHA8_RU.txt
             height_api.h
             ABI_CHECK.txt
             OFFLINE_TESTS.txt
+            mod/architectterrainbridge/mod.manifest
+            mod/architectterrainbridge/Data/architectterrainbridge.pak
           if-no-files-found: error

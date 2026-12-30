@@ -115,6 +115,10 @@ int main(){
  double lower=0,higher=0;
  CHECK(height_at(b11,63.999999,5.5,lower)==AT_OK&&height_at(b11,64,5.5,higher)==AT_OK&&higher>lower+.04&&higher<lower+.06);
  CHECK(raycast(b11,{63.999999,5.5,(lower+higher)*.5},{1,0,0},1,h)==AT_OK&&h.seamTransition&&b11.finish()==AT_OK);
+ Mock m12;Batch<Mock>b12(m12,m12.l);ATXY pts[3]={{2,2},{3,3},{4,4}};double zz[3]{-1,-1,-1};
+ CHECK(heights_at(b12,pts,3,zz)==AT_OK&&b12.unique()==1);
+ Mock m13;Batch<Mock>b13(m13,m13.l);pts[2]={4096,0};zz[0]=zz[1]=zz[2]=-1;
+ CHECK(heights_at(b13,pts,3,zz)==AT_OUTSIDE&&zz[0]==-1&&zz[1]==-1&&zz[2]==-1);
  Mock m9;Batch<Mock>b9(m9,m9.l);CHECK(height_at(b9,1,1,z)==AT_OK);m9.l.system=222;CHECK(b9.finish()==AT_CHANGED);
  std::puts("PASS: triangles, ray traversal, brush, projection, bounds, both sides of seam, LOD refusal, data/header/layout invalidation; verified sector-step crossings");
 }

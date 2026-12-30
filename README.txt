@@ -1,3 +1,5 @@
+ARCHITECT TERRAIN ALPHA 8: see README_ALPHA8_RU.txt for current workflow, separate Lua mod, API v2, installation and caveats. Below is the historical Rev.4 baseline.
+
 Architect Terrain 1.6.2 Alpha 6-7 Rev.4 — Height API & Brush Preview
 KCD2 1.5.3 / Windows x64 / read-only diagnostic ASI
 

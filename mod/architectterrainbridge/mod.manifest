@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<kcd_mod>
+  <info>
+    <name>Architect Terrain Bridge</name>
+    <description>Independent read-only diagnostics and height batch bridge for Architect Terrain Alpha 8.</description>
+    <author>Q Studio</author>
+    <version>1.6.2</version>
+    <created_on>2026-12-30</created_on>
+  </info>
+</kcd_mod>
