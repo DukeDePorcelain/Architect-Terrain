@@ -1,0 +1,25 @@
+PASS reset_wrapper RVA=00C75958 unique
+PASS release_entry RVA=00740FA0 unique
+PASS surface_loop RVA=00740FCD unique
+PASS release_mesh RVA=00741088 unique
+PASS release_owner RVA=00741023 unique
+PASS recursive RVA=0074105F unique
+PASS box_branch RVA=0222D6D8 unique
+PASS get_box RVA=00524008 unique
+PASS remove_job_call RVA=00740049 unique
+PASS build_vertex_call RVA=009F30E2 unique
+PASS vertex_sample_lookup RVA=00486B6E unique
+PASS vertex_decode RVA=00487749 unique
+PASS leaf_sample_getter RVA=00487B50 unique
+PASS call 00C7596A -> 00740FA0
+PASS call 00741074 -> 00740FA0
+PASS call 0222D6DD -> 00524008
+PASS call 00741096 -> 003C8B2C
+PASS call 0074109D -> 0129D5B4
+PASS call 0074005F -> 03555FE0
+PASS call 03541458 -> 00740FA0
+PASS call 009F30ED -> 00486960
+PASS call 00486BB0 -> 0048771C
+PASS RTTI .?AVCTerrain@@ vtable 04031B50 slot 19 -> 00C75958
+PASS RTTI .?AUCTerrainNode@@ vtable 03B023A0 slot 4 -> 00524008
+PASS exact-build static audit; NOT permission to invoke the engine

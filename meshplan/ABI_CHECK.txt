@@ -1,0 +1,61 @@
+Architect Terrain Alpha 10C — static reverse engineering audit
+Exact target: supplied WHGame(5).dll and WHGame(4).dll, SHA256 identical:
+b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+AMD64, TimeDateStamp 699C44D3, SizeOfImage 05B2B000, preferred base 180000000.
+All addresses below are RVAs, not absolute runtime addresses. Names are semantic
+identifications against the user-provided 2016/2019 CryEngine sources, not debug symbols.
+
+CONFIRMED STATIC: local terrain render geometry release.
+CTerrain RTTI .?AVCTerrain@@, COL 45E5180, vftable 4031B50.
+Slot 19 (+98) -> C75958: RCX this, RDX const AABB* (24 bytes, 6 floats).
+C7595C loads [this+28] root; C75965 puts AABB in R8, DL=1,
+C7596A calls 740FA0. Equivalent to ResetTerrainVertBuffers(AABB const*).
+Null AABB implies a potentially whole-world traversal: NOT permitted in Lab.
+740FA0 ReleaseHeightMapGeometry semantic match: RCX node, DL recursive, R8 AABB.
+222D6D8 cold AABB branch -> 524008 (GetBBox). Six strict separating plane tests.
+524008 reads min node+12C, max node+138; max.z adds extension at +144.
+CTerrainNode RTTI .?AUCTerrainNode@@, COL 40C6420, vftable 3B023A0.
+Slot 4 -> 524008. The probe reads fields instead of calling the function.
+740FCD iterates [node+A8..B0] 32-byte surface records; 7410A4 releases 3 mesh refs.
+741017 reads node+E0; 741088 targets owner+830; 741096 calls 3C8B2C
+(smart pointer assignment to null, virtual Release at +10).
+74109D calls 129D5B4 (owner destructor/deallocator; allocation size 838).
+74102F clears node+E0; 741064 recurses four children from node+80, stride 188.
+3541458 is a genuine engine caller: collects intersected nodes (3554CDC), calls
+740FA0 with DL=0, R8=0 on each; surrounding deformation path sets state, clears
+two caches. Not a pure invalidation API and not called by this package.
+740018 node destructor: calls 3555FE0 to remove queued/running references
+(74005F), then calls 740FA0 (74007B). Removal is not evidence of worker join.
+C75958 itself contains no job fencing or main-thread checks.
+The recursive release function must not be called from the hotkey worker.
+
+CONFIRMED STATIC: render vertex builder reads terrain heights.
+3556A39/794FE2 -> 9F2A50 -> 9F2D1C job enqueue.
+9F30ED -> 486960 vertex builder with float step (XMM1), node RCX.
+486B09+ uses terrain+28 and terrain+10; 486B8E gets leaf via indexed node table.
+486B9B adds C0 to leaf; 486BB0 calls 48771C.
+487749 reads range+8 (= node+C8); 48775E reads uint32 by calculated grid index;
+487761 shr eax,14h; 487769 mul float range+4; 48776F add float range+0.
+Matches Alpha9 sample layout and quantization for LOD0. LOD-dependent cold branch
+exists but not declared callable/tested. 487B00 is another terrain grid accessor.
+486FC9 + 486FE1 construct and append vertex to node+A0 job data.
+9F2C51 calls 5214B4 mesh completion; 9F2C6B resets job pointer.
+There are also shared render meshes at coarser levels (793ADB -> F3FA80).
+Do not conflate level byte +8B with height sample LOD byte +D2.
+
+LIMITS
+- Correct routine and parameter layout statically identified, not validated as a safe
+  external ABI entry in a live world. No engine function has been invoked.
+- Need a proven frame/phase with render jobs complete, valid level/world and
+  coordinated release/build. Polling empty lists is not synchronization.
+- Need verify rebuilt visual mesh and LODs, bounds/geom error, optional GPU
+  height/normal texture and culling state; both apply and undo must refresh.
+- Lua state supplied in KCD2_Technical_Docs contains System.DeformTerrain,
+  DeformTerrainUsingMat, GetTerrainElevation, RayWorldIntersection. Legacy
+  generated binding docs do not specify sufficient arguments/side effects for
+  DeformTerrain; do not call. The dump is release_1_5, not a proof of 1.5.3 ABI.
+- Source-only Alpha10C predicts a local 7x7 XY AABB (5x5 edit + 1m guard), reads
+  exact candidate ancestors/leaf nodes, job and mesh states, compares two captures.
+  It never issues the reset, modifies samples, locks engine objects, or hooks code.
+- A stable read snapshot can miss changes between reads (ABA). No call allowed
+  even if all queues empty; fail closed on mismatches.

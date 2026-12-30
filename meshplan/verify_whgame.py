@@ -1,0 +1,47 @@
+"""Offline-only signature and PE audit. Usage: python verify_whgame.py WHGame.dll."""
+import hashlib
+from pathlib import Path
+import re
+import struct
+import sys
+ROOT=Path(__file__).resolve().parent
+EXPECTED="b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2"
+def verify(b):
+    def req(test,msg):
+        if not test: raise ValueError(msg)
+    def u16(p): return struct.unpack_from("<H",b,p)[0]
+    def u32(p): return struct.unpack_from("<I",b,p)[0]
+    def u64(p): return struct.unpack_from("<Q",b,p)[0]
+    req(hashlib.sha256(b).hexdigest()==EXPECTED,"SHA256 mismatch (unsupported executable)")
+    pe=u32(0x3c); opt=pe+24
+    req(b[pe:pe+4]==b"PE\0\0" and u16(pe+4)==0x8664 and u16(opt)==0x20b,"not PE x64")
+    req(u32(pe+8)==0x699c44d3 and u32(opt+56)==0x5b2b000,"PE version mismatch")
+    image=u64(opt+24); sec=opt+u16(pe+20)
+    sections=[]
+    for s in range(sec,sec+40*u16(pe+6),40):
+        sections.append((b[s:s+8].rstrip(b"\x00"),u32(s+12),u32(s+16),u32(s+20)))
+    def off(r,n=1):
+        for _,va,size,pos in sections:
+            if va<=r and r+n<=va+size:return pos+r-va
+        raise ValueError(f"unmapped RVA {r:x}")
+    _,va,size,start=next(s for s in sections if s[0]==b".text")
+    code=b[start:start+size]
+    for name,rva,h in re.findall(r'\{"([^"]+)",0x([0-9a-f]+),0,"([0-9a-f]+)"\}',(ROOT/"plan_anchors.hpp").read_text()):
+        r=int(rva,16); seq=bytes.fromhex(h)
+        req(b[off(r,len(seq)):off(r,len(seq))+len(seq)]==seq and code.count(seq)==1 and code.find(seq)+va==r,"anchor "+name)
+        print(f"PASS {name} RVA={r:08X} unique")
+    for pc,dst in [(0xc7596a,0x740fa0),(0x741074,0x740fa0),(0x222d6dd,0x524008),(0x741096,0x3c8b2c),(0x74109d,0x129d5b4),(0x74005f,0x3555fe0),(0x3541458,0x740fa0),(0x9f30ed,0x486960),(0x486bb0,0x48771c)]:
+        p=off(pc,5)
+        req(b[p]==0xe8 and pc+5+struct.unpack_from("<i",b,p+1)[0]==dst,f"branch {pc:x}")
+        print(f"PASS call {pc:08X} -> {dst:08X}")
+    for vt,slot,target,name in [(0x4031b50,19,0xc75958,b".?AVCTerrain@@"),(0x3b023a0,4,0x524008,b".?AUCTerrainNode@@")]:
+        req(u64(off(vt+8*slot))==image+target,"vtable slot")
+        col=u64(off(vt-8))-image
+        req(u32(off(col))==1 and u32(off(col+20))==col,"COL mismatch")
+        td=u32(off(col+12)); p=off(td+16,len(name)+1)
+        req(b[p:p+len(name)+1]==name+b"\x00","RTTI mismatch")
+        print(f"PASS RTTI {name.decode()} vtable {vt:08X} slot {slot} -> {target:08X}")
+    print("PASS exact-build static audit; NOT permission to invoke the engine")
+if __name__=="__main__":
+    try: verify(Path(sys.argv[1]).read_bytes())
+    except (ValueError,IndexError,struct.error,OSError) as exc: sys.exit("FAIL: "+str(exc))

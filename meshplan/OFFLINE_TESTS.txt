@@ -1,0 +1,11 @@
+PASS native Linux C++17: test_plan, test_trace, test_decode, test_height.
+PASS ASan/UBSan all four (leak detection disabled).
+PASS plan traversal: exact strict AABB overlap, four leaves across both
+sector boundaries, parent traversal, bounded work, invalid tree/read failure,
+leaf table mismatch, changed snapshots, empty/touching boxes, NaN rejection.
+PASS C++ source syntax-only with local Windows API declarations (NOT MSVC).
+PASS verify_whgame.py on supplied WHGame(5).dll: 13 unique exact anchors,
+9 rel32 edges, 2 RTTI/vtable identities. Wrong SHA256 rejected.
+PASS WHGame(4).dll and WHGame(5).dll have identical target SHA256.
+PENDING Windows x64 MSVC build / binary import audit / in-game test.
+No engine function invocation or game memory write performed.
