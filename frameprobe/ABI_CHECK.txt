@@ -1,0 +1,50 @@
+Architect Terrain Alpha 10E — exact build KCD2 1.5.3 (Windows x64)
+WHGame SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+PE timestamp 699C44D3, SizeOfImage 05B2B000. All addresses below are RVAs.
+No engine function is invoked independently: the two hooks forward the actual
+original virtual dispatch exactly once, with its registers/return preserved.
+The original implementations are not modified; two aligned .rdata pointers
+are temporarily replaced with a CAS and restored via CAS.
+
+Main thread evidence:
+  7A6C5D call [IAT 3A02818] GetCurrentThreadId
+  7A6C68 mov [492B9A8], eax
+  245CF18 reads same global; 245CF1E calls same IAT; quit log format compares them.
+  kcd.log confirmed thread 34504 (main is 34504), while 10D observer was 28140.
+  Runtime values are read afresh, not hardcoded thread IDs.
+
+CCryAction RTTI 4045DC8, slot 10, entry 6676C0, return AL.
+  ABI: uint8_t (void* self, uintptr_t opaqueRDX, uintptr_t opaqueR8, uint32_t flags).
+  Entry saves RDX and R8 (full width), consumes R9D; 66793C epilogue returns AL.
+  Framework global 54960D0 from B8CBD7. Validates actual instance vtable.
+  66781E reads self+48; 66783D dispatches vtable+28 to CSystem::Update.
+  CSystem RTTI 3DC1888, slot 5, entry 667AC4; EDX/R8D, AL return.
+  CSystem::Update is not hooked or called by the mod.
+
+Native terrain/renderer path:
+  Legacy Cry3DEngine/3DEngineRender.cpp:1841 calls UpdateSectorMeshes(passInfo).
+  Legacy terrain_render.cpp:100; terrain_sector_render.cpp:270 SyncAllJobs.
+  Retail 4E660E tests terrain global 54950A0, 4E661A calls 23C9B24.
+  23C9B24 loads dispatcher [terrain+238], sets EDX=0 (non-force),
+  passes passInfo in R8 and tail jumps from 23C9B37 to 9F2B6C.
+  9F2B89 acquires two internal locks; 9F2CF4 releases them.
+  Non-force path can leave active jobs; no ownership after returning.
+  4E6663 calls [renderer vtable+528] (165), return site 4E6669.
+  Renderer global 5495108, RTTI CD3D9Renderer 3DFB0F8, slot 165 -> A62E24.
+  A62E24 references EF_EndEf3D diagnostic string (3DF4010).
+  Actual retail call: RCX renderer, EDX and R8D integer round IDs,
+  R9 passInfo pointer. ABI: void(void*,uint32_t,uint32_t,void*).
+  Do NOT use 5-argument legacy signature (legacy includes extra flags).
+  A62F1E calls A62FC8; A62FC8 calls 5A1F48 and A6313C. The latter
+  dispatch-related functions are not established as render-thread fences.
+  A callback from 4E6669 identifies the native render site, not proof the
+  conditional sync branch ran or completed every job. Not a GPU fence.
+  Main thread identity alone does not establish worker exclusion or resource
+  lifetime. Slot19 CTerrain reset wrapper C75958 -> 740FA0 is deliberately
+  not invoked. No forced SyncAllJobs, GPU flush, mesh release or terrain write.
+
+Alpha10D latest logs:
+  4 timed sessions, 2247 valid/7 rejected, 8 global-busy samples,
+  2 active-counter samples, zero target-busy samples.
+  3 local-copy apply/rollback PASS, 1 ref-vertex refusal.
+  Not world writes. No safety proof from polling snapshots.

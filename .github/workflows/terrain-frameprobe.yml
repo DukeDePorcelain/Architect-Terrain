@@ -1,0 +1,28 @@
+name: Architect Terrain Alpha 10E Frame Probe Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [architect-terrain-alpha10e]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S frameprobe -B build-frameprobe -A x64
+      - run: cmake --build build-frameprobe --config Release
+      - run: ctest --test-dir build-frameprobe -C Release --output-on-failure
+      - run: python frameprobe/audit_imports.py build-frameprobe/Release/ArchitectTerrainFrameProbe.asi
+      - name: Hash ASI
+        shell: pwsh
+        run: (Get-FileHash build-frameprobe/Release/ArchitectTerrainFrameProbe.asi).Hash | Set-Content -Encoding ascii build-frameprobe/Release/ASI_SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-1.6.2-Alpha10E-Win64
+          path: |
+            build-frameprobe/Release/ArchitectTerrainFrameProbe.asi
+            build-frameprobe/Release/ASI_SHA256.txt
+            frameprobe/README_ALPHA10E_RU.txt
+            frameprobe/ABI_CHECK.txt
+            frameprobe/STATIC_RESULTS.txt
+            frameprobe/OFFLINE_TESTS.txt
+          if-no-files-found: error

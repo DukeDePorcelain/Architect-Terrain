@@ -1,0 +1,20 @@
+Actual local checks (Linux x64, g++ C++17):
+PASS test_frame: gate never enables writes, capacity, no slot reuse,
+     acquire/release visibility with 4 concurrent producers.
+PASS test_phase: all 32 gate combinations reject mutation.
+PASS test_lab: 2812 accepted cells, 36 samples, exact copy rollback and failures.
+PASS test_plan: footprint, edge, stale snapshots and invalid tree.
+PASS test_trace: bounds, queue counts and delta validation.
+PASS test_decode: decode, LOD, stride, range and corruption.
+PASS test_height: triangles, ray, brush, projection, sector seam.
+PASS all 7 again under AddressSanitizer + UndefinedBehaviorSanitizer
+     (leak detection disabled on this host).
+PASS PE SHA256, RTTI, exact signatures, RIP targets and slot section:
+     see STATIC_RESULTS.txt (actual supplied WHGame.dll).
+PASS GCC syntax check of Win32 implementation using declaration shim only.
+PASS Python scripts syntax check.
+Not tested here: MSVC Windows compilation, PE import audit on resulting ASI,
+PowerShell execution, actual slot installation/restoration, callbacks in game,
+actual renderer threading, CFG compatibility, performance.
+GitHub Actions runs Windows x64 build, 7 CTests, PE import guard, artifact hash.
+A source archive is not a Windows artifact. No geometry modification enabled.
