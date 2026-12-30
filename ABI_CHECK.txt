@@ -1,0 +1,46 @@
+PASS unique anchor terrain 0x3493c8c
+PASS unique anchor unit 0x354121f
+PASS unique anchor deform 0x3541419
+PASS unique anchor palette 0x486583
+PASS unique anchor roads 0x3493dc9
+PASS unique anchor height_grid 0x4a232f
+PASS unique anchor height_lod 0x21dd268
+PASS unique anchor terrain_load_call 0x3493ca1
+PASS unique anchor height_entry 0x44538c
+PASS unique anchor height_chain 0x445410
+PASS unique anchor height_decode 0x4a2384
+PASS unique anchor lod_decode 0x21dd268
+PASS RIP 0x3493ca1 -> 0x54950a0
+PASS RIP 0x3493cb2 -> 0x44538c
+PASS RIP 0x354122c -> 0x491e100
+PASS RIP 0x4453ae -> 0x491e0e8
+PASS RIP 0x445459 -> 0x4a231c
+PASS RIP 0x21dd29a -> 0x491e0fc
+PASS .data 0x491e0e8 file initializer 0.5
+PASS .data 0x491e0fc file initializer 64
+PASS .data 0x491e100 file initializer 2.0
+PASS .data 0x491e104 file initializer 1024
+PASS .data 0x54950a0 file initializer not runtime pointer
+SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+
+Disassembly interpretation (Windows x64, no invocation):
+0x3493ca1 loads RCX from global 0x54950a0 for call 0x44538c;
+XMM1/XMM2 carry coordinate floats, XMM0 returns float.
+Height function 0x44538c: +0x28 root guard, +0xe0 bounds in grid units,
++0x10 grid pointer, +0x60 shift, grid+0x08 width, grid+0x00 pointer array.
+0x445433 dereferences entry (x>>shift)*width+(y>>shift).
+0x445440 checks node+0xc8; 0x445459 calls 0x4a231c.
+0x4a231c: RCX output buffer, RDX node, R8D/R9D integer grid coords;
++0xd0 uint16 size, +0xd2 uint8 LOD. At 0x4a2384 reads +0xc8
+and indexes 4-byte samples X-major / Y-minor. 0x4a23c5 reads +0xc0
+(float base); 0x4a23d2 reads +0xc4 (float quantization step).
+0x4a23df psrld 20; multiply by step; add base.
+0x21dd268 LOD branch uses +0x8b exponent, global sector metres at
+0x491e0fc, inverse unit 0x491e0e8, shifts X and Y by LOD and indexes
+size-based rows. No guessed callable ABI in the ASI.
+The globals' file initializers are not a statement of loaded-map values.
+The .data section virtual size includes 0x54950a0; the global is not
+necessarily initialized in on-disk bytes. No calls, no hooks, no patches.
+All 7 legacy anchors and 5 extended anchors match exactly and uniquely.
+Runtime layout, map identity, streaming lifetime and thread safety remain
+unproven; double reads only detect some races, not atomic synchronization.

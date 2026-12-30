@@ -1,0 +1,10 @@
+leaves 4096 samples 17305600 nonzero weights 0 invalid weights 0 max edge delta 0.05001220703127274
+terrain.dat SHA256 e856df35235cf90dce36e7d69d7d59395f6951b499d5da7b34e02c713967d2a4
+File header: extent 4096 metres, unit 1 m, sector 64 m, width 64.
+4096 unique leaves, 65x65 each. All original 64 refs checked by coordinate.
+Both axes' shared edges match within one file quantization step.
+X-major / Y-minor confirmed by seam comparison; transposed X seam mean
+error ~9.05 m (correct direction mean ~0.018 m).
+All 17,305,600 samples examined, no nonzero bits 12-19. Weight interpretation
+cannot be established from this file; local-to-global palette not established.
+Reference contains only 25 diagnostic heights per leaf and row hashes.

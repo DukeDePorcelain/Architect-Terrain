@@ -1,6 +1,8 @@
 name: Architect Terrain Windows x64
 on:
   workflow_dispatch:
+  push:
+    branches: [architect-terrain-alpha45-r2]
 jobs:
   build:
     runs-on: windows-latest
@@ -11,6 +13,10 @@ jobs:
       - run: ctest --test-dir build -C Release --output-on-failure
       - uses: actions/upload-artifact@v4
         with:
-          name: Architect-Terrain-1.6.2-Alpha3-Win64
-          path: build/Release/ArchitectTerrain.asi
+          name: Architect-Terrain-1.6.2-Alpha45-Rev2-Win64
+          path: |
+            build/Release/ArchitectTerrain.asi
+            README.txt
+            ABI_CHECK.txt
+            reference_report.txt
           if-no-files-found: error
