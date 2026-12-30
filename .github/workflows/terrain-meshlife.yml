@@ -1,0 +1,30 @@
+name: Architect Terrain Alpha 10F Mesh Lifetime Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [architect-terrain-alpha10f]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S meshlife -B build-meshlife -A x64
+      - run: cmake --build build-meshlife --config Release
+      - run: ctest --test-dir build-meshlife -C Release --output-on-failure
+      - run: python meshlife/test_analyzer.py
+      - run: python meshlife/audit_imports.py build-meshlife/Release/ArchitectTerrainFrameProbe.asi
+      - name: Hash ASI
+        shell: pwsh
+        run: (Get-FileHash build-meshlife/Release/ArchitectTerrainFrameProbe.asi).Hash | Set-Content -Encoding ascii build-meshlife/Release/ASI_SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-1.6.2-Alpha10F-Win64
+          path: |
+            build-meshlife/Release/ArchitectTerrainFrameProbe.asi
+            build-meshlife/Release/ASI_SHA256.txt
+            meshlife/README_ALPHA10F_RU.txt
+            meshlife/ABI_CHECK.txt
+            meshlife/STATIC_RESULTS.txt
+            meshlife/STATIC_AUDIT_OUTPUT.txt
+            meshlife/OFFLINE_TESTS.txt
+          if-no-files-found: error

@@ -1,0 +1,18 @@
+Binary: exact WHGame.dll SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+AMD64 Microsoft ABI; timestamp 699C44D3; image 05B2B000.
+All addresses below are RVA. Runtime checks exact anchors + original slots and RTTI.
+CRenderMesh primary vtable 03A51DE8; COL 04172BF8 / type 04A4B9F0 / offset 0.
+Slot 0 0057F6B4: deleting destructor, RCX this, EDX flags, RAX original pointer.
+Slot 1 00793420: AddRef lock inc [this+80], not hooked.
+Slot 2 00793428: Release, RCX this, EAX signed int32 count.
+No object dereference after forwarding Release or destructor.
+Renderer slot165, vtable 03DFB0F8 -> 00A62E24: RCX this, EDX/ R8D flags,
+R9 pass/context pointer, return void (previous runtime verified caller 004E6669).
+Only these three slots touched via local VirtualProtect + aligned pointer CAS,
+with original pointer verified before change and restoration, no code detours.
+Restoration on timeout, focus loss, cancel, observed world change, buffer full.
+Module pinned; late dispatch forwards to original, no unload while callbacks live.
+Concurrent page protections from third parties cannot be guaranteed; refusal/no
+override on detected conflict, restart required on restore failure.
+No guessed engine invocation, lock acquisition, forced sync, mesh reset or GPU flush.
+No direct terrain writes. Not a proof that diagnostic vtable changes are risk-free.

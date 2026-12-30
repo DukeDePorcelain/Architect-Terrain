@@ -1,0 +1,9 @@
+PASS exact WHGame.dll SHA256 + PE x64, anchors, direct call targets, RIP targets,
+     RTTI and 3 CRenderMesh slots, .rdata slot placement (verify_whgame.py)
+PASS eight C++ tests on Linux g++ C++17: test_life, test_frame, test_phase,
+     test_lab, test_plan, test_trace, test_decode, test_height
+PASS test_life ASan/UBSan (LeakSanitizer disabled because host ptrace prevents it)
+PASS Python analyzer: unique candidate, overlap, address reuse ambiguity
+PASS Windows source syntax using host stubs (NOT actual Windows ABI compilation)
+PENDING MSVC x64 compilation, PE import audit on resulting ASI, PowerShell on Windows,
+        in-game validation of callbacks and restore. GitHub Actions provided.

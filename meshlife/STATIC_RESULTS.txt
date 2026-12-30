@@ -1,0 +1,36 @@
+Alpha 10E Rev2 latest log: 800 action entry/exit pairs; 800 render entry/exit
+pairs; 3200 events all main thread; native render path 1600 boundaries;
+nested=0; snapshotValid=3200; busy=0; dropped=0; uncommitted=0.
+Session 20.015 s. Queue snapshots are unsynchronized evidence, not exclusion.
+
+WHGame.dll analysis compared with CryEngine Legacy terrain sector render/edit code:
+9F2B6C SyncAllJobs: acquires dispatcher +40/+50 locks (3D928C); waiting
+vector +10/+18/+20, active +28/+30/+38; checks two counters through node+A0;
+finalize 5214B4 and clear A0; force branch 9F2CB8 bypasses bounded iteration.
+Verified force site 9F296C (DL=1 at 9F2967) is dispatcher destructor 9F2910.
+No equivalent arbitrary live call validated. Returns after unlocking both locks.
+Native non-force wrapper 23C9B24 at 4E661A, then render slot165 at 4E6669.
+Render command submission A62FC8 -> A6313C -> 1DF3C10 -> 1DF3C20 does not
+establish GPU completion.
+
+C75958 reset wrapper (CTerrain slot19) -> 740FA0 recursive AABB path.
+741088 clears mesh smart pointer at owner+830 via 3C8B2C (virtual Release
+at 3C8B62, return 3C8B65, also generic helper for nonterrain objects).
+Node+E0 owner may be deleted by 129D5B4. No proof of local job exclusion.
+Legacy terrain_sector_render.cpp release geometry and dispatcher destruction,
+terran_edit.cpp reset wrapper serve as reference, not binary ABI.
+
+793428 Release atomic decrement [this+80]. At zero, lock 5573AD0, mark
+[this+F0] |= 1, queue intrusive link this+118 into one of four 16-byte
+buckets at 51DED40, index frame & 3 (793488). 580DB4 uses renderer global
+547BAD0, context +F8, compares thread IDs +F0/+F4 and chooses frame index.
+19DCFB8 Render Thread start stores GetCurrentThreadId at context+F0.
+57F4FC cleanup selects (frame+i-2)&3; detaches under lock, unlocks, then
+calls deleting destructor via vtable slot0 at 57F5EA (return 57F5EC).
+Render thread loop calls cleanup at 8676AC (ECX=1); other callsites include
+DE8B9E, DE8BD4, 1DEA85A, 25003F7 (not all Render Thread).
+Destructor 57F6B4 calls 57FEEC and optionally frees allocation (flags bit 0).
+Direct Release callsites bypass observer: 51FD6B, 696D14, 6BD005, 792C28,
+F9B831, 10326ED, 24FCAAC. No guarantee of observing all events.
+GPU fences and lifetime of target sector during reset remain UNKNOWN.
+Result: write and reset BLOCKED, no 5x5 test enabled.
