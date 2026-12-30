@@ -1,71 +1,92 @@
-Architect Terrain 1.6.2 Alpha 4-5 Rev.2
-KCD2 1.5.3 / Windows x64 / diagnostic ASI only
+Architect Terrain 1.6.2 Alpha 6-7 — Height API & Brush Preview
+KCD2 1.5.3 / Windows x64 / read-only diagnostic ASI
 
-Purpose: distinguish candidate memory copies from data reachable through the
-actual height-function pointer chain. No game memory writes, engine calls,
-hooks, CVars, or changes to game files. No Lua or other Architect modifications.
-No API delivering heights, grass masks, deformation or materials to the editor.
+BASELINE
+Alpha45 Rev.2 gameplay logs: initial nodes empty, then 10 successful rounds:
+4096/4096 valid, 4095 independent matches, 0 rejections/read failures/changed,
+unit=1, LOD=0 only, active_evidence=1. kcd.log records two same-map save loads
+and clean exit. This is strong evidence for the read chain, not a proof of
+synchronized memory writes, a callable engine ABI or completed terrain editing.
 
-Build: GitHub Actions "Architect Terrain Windows x64", branch
-architect-terrain-alpha45-r2. Artifact Architect-Terrain-1.6.2-Alpha45-Rev2-Win64.
-Alternatively: cmake -S . -B build -A x64; cmake --build build --config Release;
-ctest --test-dir build -C Release --output-on-failure.
+WHAT IS NEW
+- Native C ABI height_api.h: AT_GetHeight(X,Y,&z), AT_GetCursor(&ATPoint),
+  AT_GetStatus(). Status AT_OK=0; output is not modified on failure.
+  Clients must supply valid writable caller-owned outputs. No raw game pointer
+  is exported. Calls serialized; not intended for loader-lock or DllMain.
+- Actual height-function triangle interpolation on the 1m LOD0 lattice.
+- Read-only ray intersection from the current System view camera along its
+  forward vector, 100m max (center reticle, not the Windows mouse pointer).
+  Grid cell traversal splits the ray at the engine triangle diagonal. This is
+  a terrain-only ray: buildings, bridges, vegetation and other objects do not
+  occlude the hit. It does not call Physics or modify collision.
+- 64-point ring sampled from verified ground; radius 1..30m (default 5).
+  Separate GDI color-key transparent, nonactivating and click-through
+  Win32 window. No DirectX hook, no PAK change, no TPVCamera replacement.
+  The ring is a preview drawn on top of the game; no 3D depth/occlusion test.
+  The ring is piecewise linear between points, so it only approximates ground
+  between samples. Points behind the camera/outside viewport are omitted.
+  Projection requires validated camera basis/near plane and matching aspect.
+- Scanner is entirely absent from the compiled Alpha67 runtime. Eight
+  distributed reference sectors are checked every ~3 seconds (>=3 unique
+  matches required). No address-space scans, no engine calls, no game writes.
+  probe.hpp/test_scanner.cpp from the older repo, if present, are unused.
+- Each query re-acquires System/level/table/node and copies complete LOD0
+  sectors only into private temporary buffers. Every fetched sector must pass
+  sparse reference comparison. Up to 32 sectors in a batch; full data and
+  node header/entry/level chain are reread before publishing.
+  Neighbouring seam vertices checked, incl. four-sector junctions; allowable
+  difference min(0.11m, max(0.055m, quantization step sum +0.005m)).
+  A nonmatching, flat, missing, duplicate, coarse or unconfirmed sector
+  returns status instead of guessed height.
+- API admission only while CSystem RUNNING=13 and exact Trosky geometry.
+  Map/system/chain changes clear verification. No game pointers are retained
+  for future reads except the layout identity that must be revalidated.
+  A same-address/reload between polls cannot be guaranteed to be detected;
+  every query nevertheless rereads its current data and verifies it.
+  No engine synchronization lock: not an atomic snapshot, fail closed on
+  detected races. Other maps and nonzero LOD remain unsupported in this alpha.
+- No Lua changes: current API is an exported native interface and separate
+  preview, not a Lua callable function yet. No stable Architect files touched.
 
-Install on the same ASI loader already used by Alpha3. Close the game.
-Back up only the existing ArchitectTerrain.asi outside the active ASI folder.
-Copy the new ArchitectTerrain.asi into the same folder; do not install both.
-Leave Architect, FreeCam, vegetation, controls, door and collision modules
-unchanged. The sole output is ArchitectTerrain.log alongside the ASI; it is
-overwritten on a new process launch. No original PAK is needed at runtime.
+BUILD
+GitHub Actions "Architect Terrain Windows x64", branch architect-terrain-alpha67.
+Artifact: Architect-Terrain-1.6.2-Alpha67-Win64.
+Local:
+  cmake -S . -B build -A x64
+  cmake --build build --config Release
+  ctest --test-dir build -C Release --output-on-failure
 
-Testing: load Trosky / trosecko (same map as reference PAK), walk or travel
-between areas for 2-3 minutes, then load another save. Leave the game running
-long enough for several 30 second probes. Save ArchitectTerrain.log and kcd.log.
-For a second map the references will not be reliable; evidence is not exposed
-as a terrain API in either case. To revert, close game and restore backed-up ASI.
+INSTALL AND TEST
+1. Close KCD2 completely. Back up the present ArchitectTerrain.asi OUTSIDE
+   the loaded ASI folder. Replace only this one ASI in
+   D:\Kingdom Come Deliverance II\Bin\Win64MasterMasterSteamPGO
+   (or your actual installation path). Existing ASI loader required.
+   No original game PAK, Lua, camera or other ASI changes.
+2. Use borderless/windowed display mode (transparent Win32 overlay may not
+   appear in exclusive fullscreen). Load Trosky; allow world to finish loading.
+3. Preview defaults OFF. When game window is focused, Ctrl+Alt+T toggles preview;
+   Ctrl+Alt+Up / Ctrl+Alt+Down changes radius by 1m. No key remap, no key capture:
+   if other mods have these combinations, their actions may still occur.
+   Press Ctrl+Alt+T again before leaving gameplay. Overlay auto-hides on
+   loss of focus or non-RUNNING state; pause UI may still be RUNNING.
+4. Look down at open terrain in normal view, then in Architect FreeCam.
+   Verify the center and ring move with the reticle, display sensible Z, change
+   radius and cross a sector boundary.
+   NOTE: the ray sees underlying terrain even when an object blocks the camera;
+   the overlay ring can be visible through objects by design. No placement.
+5. Reload same save, check preview recovers. Switch level if convenient;
+   incompatible geometry must result in no preview. Return to Trosky.
+6. Send ArchitectTerrain.log (ASI folder) and kcd.log; screenshot optional.
+   If projection mismatch/overlay invisible, send display mode and screenshot.
+   Do not force any unsupported RVA or change terrain memory.
+7. Rollback: close game, restore old Rev.2 ASI (or remove diagnostic ASI).
+   No masks, terrain changes, save modifications or persistent game state.
 
-Logs:
-- PE GLOBAL / ANCHOR / RIP TARGETS: exact version and signature guard.
-- LAYOUT CANDIDATE: current globals, not cached values from menu. The file
-  initializers 2 / 0.5 may change after the map loads. Geometry compares
-  runtime unit*units, current world extent and file extent.
-- NODE REJECT: bounded 256-byte diagnostic dumps (first 8 rejects per probe).
-- REFERENCE MATCH: independent reachable nodes with decoded height comparisons
-  in both dimensions, no raw equality requirement. 25 sparse points per leaf,
-  or overlapping points when LOD or sector span differs. At least 9 points,
-  >=1m height range and bounded errors are required. Quantization tolerance
-  min(0.20 m, runtime step+0.056 m), RMS <= 75% of that tolerance.
-- Probe rotates its sector cursor if a 3 s / 160 MiB sample-read budget is
-  reached. SUMMARY examined/total records its coverage. A partial probe
-  is not evidence that unexamined nodes are absent.
-- SUMMARY active_evidence=1 requires three distinct node and sample addresses,
-  stable full chain and consistent map geometry in the same round. This is
-  evidence, not proof of an atomic snapshot, map identity or callable ABI.
-- MEMORY FINGERPRINT: three hashes of 8 height codes from different rows.
-  A match may be any copy. Unchanged quantization is needed for this fallback.
-  It never contributes to active evidence. May miss modified/streamed data.
-- SCAN PROGRESS: roughly 64 MiB or 1 s per slice (chunk-boundary budget),
-  progressive cursor, only committed readable MEM_PRIVATE, excluding own
-  VirtualAlloc arena and worker stack allocation; MEM_IMAGE excluded
-  (reference data resides in the ASI image). Scanner does not allocate sample
-  copies on CRT heap. Cross-region patterns may be missed. Other software's
-  copies and previously allocated memory may match. No matches != no terrain.
-- SCAN PASS FINISHED: scan reached end of address space; next pass restarts.
-- On changed layout or missing map all scanner evidence/cursor reset; headers,
-  buffers, pointer chain reacquired each round. Same-address reuse or short
-  unload/reload between polls cannot be ruled out. No raw address is exposed
-  to editor or cached as active proof.
-- Scanner is paused when a probe produces active evidence; it resumes if
-  evidence disappears. Diagnostic worker stays resident until process exit.
-  Logging continues periodically and can grow over long sessions.
-
-Reference regeneration (optional): python tools/make_reference.py path/to/terrain.pak
-Offline binary audit: python tools/audit_dll.py path/to/WHGame.dll
-The PAK and DLL are not included. Material codes are logged only as aggregate
-counts; file had no nonzero weight bits, so blend ABI/global palette unverified.
-This is NOT Alpha6 and NOT a vegetation clearing patch.
-
-Offline tests: test_decode, test_scanner (mock virtual address space).
-Windows binary not compiled in this environment; GitHub workflow builds and
-runs the tests. In-game verification still required. If the signatures fail,
-the diagnostic exits instead of searching variants or calling game code.
+LOGS
+CAMERA / SYSTEM STATE static=PASS proves static anchors; SYSTEM STATE 13 is
+RUNNING. GENERATION opened/closed and VERIFY anchors=... scanner=OFF.
+HEIGHT XY: pre-selected probe coordinates including 63.99/64/64.01 on a seam,
+4096 and negative outside. CURSOR status, brush, radius, camera pose/dir,
+hit/distance and projected. Successful cursor log only when verified.
+No visible geometry editing. No material palette mapping or vegetation change.
+Windows build / actual camera and overlay behavior pending GitHub + in-game test.

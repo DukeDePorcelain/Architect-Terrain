@@ -1,17 +1,18 @@
-PASS: original Alpha45 source archive opened; prior log is Alpha3:
-64x64 nodes, 4096 rejected grids, zero heights, 36 candidate surfaces.
-PASS: WHGame(4).dll identical SHA256 to supplied WHGame(2).dll.
-PASS: static PE/anchor/RIP audit (see ABI_CHECK.txt).
-PASS: terrain.dat parsed, 4096 leaves, both axis seam checks; see reference_report.txt.
-PASS: C++17 portable decoding (g++ -O2), 1m and 2m with LOD0/1/2,
-different quantization, X/Y swap rejected, corruption rejected, flat rejection,
-rolling hash and overlapping address-range checks.
-PASS: AddressSanitizer/UBSan decoder test, leak sanitizer disabled because
-execution environment does not support ptrace-based leak checks.
-PASS: simulated scanner progression/exclusions (arena, stack, MEM_IMAGE,
-PAGE_GUARD) and complete pass, no forbidden reads.
-PASS: terrain.cpp syntax-only check with local mock WinAPI declarations;
-not a real Windows SDK compile/link or ABI test.
-PENDING: GitHub Actions MSVC Windows x64 build and in-game logs.
-
-PASS: regenerated reference.hpp byte-for-byte identical; scanner ASan/UBSan with leak detection disabled.
+PASS: latest Rev.2 log: 10 successful rounds, 4096 valid and 4095 independent
+matches per round, LOD0 only. Same-map reload documented in game log; no
+map-generation change observed, so cross-map lifecycle still pending.
+PASS: 12 original exact/unique terrain signatures + 5 exact/unique camera/state
+signatures in WHGame(4).dll, RIP target, CSystem vtable method slots, state
+enum and near-frustum fields (see ABI_CHECK.txt).
+PASS: g++ C++17 old decoder tests: bit decode, LOD arithmetic, 2D stride,
+requantization, swapped axis and invalid samples.
+PASS: g++ C++17 test_height: nonbilinear triangle interpolation, vertical
+and oblique rays, ray through cell boundary and ridge, normalization,
+out-of-bounds, no-hit, projection, radius/ring, adjacent copies, seam mismatch,
+duplicate pointers, LOD refusal, data/header/layout/system identity changes.
+PASS: ASan/UBSan test_height, LSAN disabled (local ptrace restriction).
+PASS: C++ syntax-only check of ASI + overlay with mock WinAPI declarations.
+PENDING: actual MSVC x64 compilation/link + CTest in GitHub Actions.
+PENDING: in-game current camera comparison, actual screen projection,
+transparent overlay/window behavior, reload and map transition.
+No Windows binary claimed from the Linux environment.

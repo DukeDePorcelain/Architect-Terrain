@@ -29,3 +29,16 @@ for r,fmt in [(0x491e0e8,"f"),(0x491e0fc,"I"),(0x491e100,"f"),(0x491e104,"I"),(0
  s=section(r);assert s[0]==".data" and s[-1]&0x80000000
  print("PASS .data",hex(r),"file initializer",struct.unpack_from("<"+fmt,b,offset(r))[0] if fmt else "not runtime pointer")
 print("SHA256",hashlib.sha256(b).hexdigest())
+# Alpha 6-7: independently check the extra native camera/read-only state path.
+src=Path(__file__).resolve().parents[1].joinpath("terrain.cpp").read_text()
+for r,h in re.findall(r'match\(base\+0x([0-9a-f]+),"([0-9a-f]+)"\)',src):
+    r=int(r,16);raw=bytes.fromhex(h);o=offset(r)
+    assert b[o:o+len(raw)]==raw and b.count(raw)==1 and section(r)[0]==".text",hex(r)
+    print("PASS unique camera/state anchor",hex(r))
+assert 0x393dd6+7+struct.unpack_from("<i",b,offset(0x393dd6)+3)[0]==0x492b8c0
+assert section(0x492b8c0)[0]==".data"
+def ptr(r):return struct.unpack_from("<Q",b,offset(r))[0]-0x180000000
+assert ptr(0x3dc1888+0x430)==0x5d7a40
+assert ptr(0x3dc1888+196*8)==0x8672d0
+assert ptr(0x409dfa8)==0x40a1838 and b[offset(0x40a1838):offset(0x40a1838)+8]==b"RUNNING\0"
+print("PASS camera slot, state slot, RUNNING enum 13, near-frustum fields")

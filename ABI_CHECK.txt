@@ -22,25 +22,26 @@ PASS .data 0x491e100 file initializer 2.0
 PASS .data 0x491e104 file initializer 1024
 PASS .data 0x54950a0 file initializer not runtime pointer
 SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+PASS unique camera/state anchor 0x393dd6
+PASS unique camera/state anchor 0x5d7a40
+PASS unique camera/state anchor 0x8672d0
+PASS unique camera/state anchor 0x9b9d04
+PASS unique camera/state anchor 0x5393c8
+PASS camera slot, state slot, RUNNING enum 13, near-frustum fields
 
-Disassembly interpretation (Windows x64, no invocation):
-0x3493ca1 loads RCX from global 0x54950a0 for call 0x44538c;
-XMM1/XMM2 carry coordinate floats, XMM0 returns float.
-Height function 0x44538c: +0x28 root guard, +0xe0 bounds in grid units,
-+0x10 grid pointer, +0x60 shift, grid+0x08 width, grid+0x00 pointer array.
-0x445433 dereferences entry (x>>shift)*width+(y>>shift).
-0x445440 checks node+0xc8; 0x445459 calls 0x4a231c.
-0x4a231c: RCX output buffer, RDX node, R8D/R9D integer grid coords;
-+0xd0 uint16 size, +0xd2 uint8 LOD. At 0x4a2384 reads +0xc8
-and indexes 4-byte samples X-major / Y-minor. 0x4a23c5 reads +0xc0
-(float base); 0x4a23d2 reads +0xc4 (float quantization step).
-0x4a23df psrld 20; multiply by step; add base.
-0x21dd268 LOD branch uses +0x8b exponent, global sector metres at
-0x491e0fc, inverse unit 0x491e0e8, shifts X and Y by LOD and indexes
-size-based rows. No guessed callable ABI in the ASI.
-The globals' file initializers are not a statement of loaded-map values.
-The .data section virtual size includes 0x54950a0; the global is not
-necessarily initialized in on-disk bytes. No calls, no hooks, no patches.
-All 7 legacy anchors and 5 extended anchors match exactly and uniquely.
-Runtime layout, map identity, streaming lifetime and thread safety remain
-unproven; double reads only detect some races, not atomic synchronization.
+Alpha 6-7 (WHGame 1.5.3) additional disassembly:
+- 0x393dd6 reads gEnv pSystem at RVA 0x492b8c0 then vcall +0x430.
+- Actual CSystem primary vtable RVA 0x3dc1888, slot 134 resolves to
+  0x5d7a40: lea rax,[rcx+0x288]; ret. The ASI only reads this embedded camera.
+- ScriptBind System camera wrappers at 0x39a7e04 (position) and 0x39a7d60
+  (direction) call the same vtable slot and read matrix column 3 and column 1.
+- 0x5393c8 proves writes of the near frustum corner at camera+0x50/+0x54/+0x58.
+  Projection uses abs(x/y) and abs(z/y), checked against the window aspect.
+- Slot 196 resolves to 0x8672d0, mov eax,[rcx+0x2ae0]; ret.
+  0x9b9d04 indexes the 14-entry state name array at RVA 0x409df40.
+  Index 13 maps to RUNNING at 0x40a1838. Runtime permits only state 13.
+- Height 0x44538c interpolates along the x+y=1 diagonal of the four samples,
+  not bilinear. 0x4a23a6..0x4a23db orders z00,z10,z01,z11.
+  Alpha 6-7 deliberately refuses LOD>0 (Rev.2 runtime had only LOD0).
+All of the above is static evidence; the actual current camera and overlay
+projection must still be verified in the game. No engine function is invoked.

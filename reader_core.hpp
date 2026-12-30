@@ -1,9 +1,9 @@
 #pragma once
 #include "decode.hpp"
 #include "reference.hpp"
-struct Layout {uintptr_t terrain=0,grid=0,nodes=0,root=0;int width=0,shift=0,units=0,sectorMetres=0,worldExtent=0;float unit=0,inv=0;};
+struct Layout {uintptr_t terrain=0,grid=0,nodes=0,root=0,system=0;int width=0,shift=0,units=0,sectorMetres=0,worldExtent=0;float unit=0,inv=0;};
 inline bool same(const Layout&a,const Layout&b){
- return a.terrain==b.terrain&&a.grid==b.grid&&a.nodes==b.nodes&&a.root==b.root&&a.width==b.width&&a.shift==b.shift&&a.units==b.units&&a.sectorMetres==b.sectorMetres&&a.worldExtent==b.worldExtent&&a.unit==b.unit&&a.inv==b.inv;
+ return a.terrain==b.terrain&&a.grid==b.grid&&a.nodes==b.nodes&&a.root==b.root&&a.system==b.system&&a.width==b.width&&a.shift==b.shift&&a.units==b.units&&a.sectorMetres==b.sectorMetres&&a.worldExtent==b.worldExtent&&a.unit==b.unit&&a.inv==b.inv;
 }
 struct Node {uintptr_t samples=0;float base=0,step=0;uint16_t size=0;uint8_t lod=0,sectorShift=0;};
 inline bool node_shape(const Node& h,const Layout& l){

@@ -8,11 +8,16 @@
 #include <cwchar>
 #include <limits>
 #include <new>
+#include <mutex>
+#include <atomic>
+#include <array>
+#define AT_BUILD
+#include "snapshot.hpp"
 #include "anchors.hpp"
 static_assert(sizeof(void*)==8,"x64 only");
 static HMODULE self;
 static bool read(uintptr_t p,void* out,size_t n){
- SIZE_T got=0;return p&&n&&p<=(std::numeric_limits<uintptr_t>::max)()-n&&
+ SIZE_T got=0;return p>=0x10000&&n&&p<=(std::numeric_limits<uintptr_t>::max)()-n&&
  ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<const void*>(p),out,n,&got)&&got==n;
 }
 template<class T> static bool get(uintptr_t p,T& v){return read(p,&v,sizeof v);}
@@ -43,45 +48,184 @@ static bool pe_check(FILE*f,uintptr_t b){
  }
  return found==sizeof(checks)/sizeof(checks[0]);
 }
-#include "probe.hpp"
+#include "overlay.hpp"
+static constexpr uintptr_t RSystem=0x492b8c0, VSystem=0x3dc1888;
+static bool system_read(uintptr_t base,uintptr_t&sys,int&state){
+ uintptr_t vt=0,cameraFn=0,stateFn=0;
+ return get(base+RSystem,sys)&&sys&&get(sys,vt)&&vt==base+VSystem&&
+ get(vt+0x430,cameraFn)&&cameraFn==base+0x5d7a40&&get(vt+196*8,stateFn)&&stateFn==base+0x8672d0&&
+ get(sys+0x2ae0,state)&&state>=0&&state<=13;
+}
+static bool layout_raw(uintptr_t base,Layout& l){
+ return get(base+0x54950a0,l.terrain)&&l.terrain&&
+ get(l.terrain+0x10,l.grid)&&l.grid&&get(l.grid,l.nodes)&&l.nodes&&
+ get(l.grid+8,l.width)&&get(l.terrain+0x28,l.root)&&l.root&&
+ get(l.terrain+0x60,l.shift)&&get(l.terrain+0xe0,l.units)&&
+ get(base+0x491e100,l.unit)&&get(base+0x491e0e8,l.inv)&&
+ get(base+0x491e0fc,l.sectorMetres)&&get(base+0x491e104,l.worldExtent);
+}
+struct Runtime {
+ uintptr_t base=0;
+ bool current(Layout&l){
+   uintptr_t sys=0,sys2=0;int state=-1,state2=-1;
+   bool ok=base&&(uintptr_t)GetModuleHandleW(L"WHGame.dll")==base&&system_read(base,sys,state)&&state==13&&
+   layout_raw(base,l)&&at::geometry(l)&&system_read(base,sys2,state2)&&sys==sys2&&state2==13;
+   if(ok)l.system=sys;
+   return ok;
+ }
+ bool locate(const Layout& l,int x,int y,uintptr_t&p,Node&n){
+   if(x<0||x>=64||y<0||y>=64)return false;
+   return get(l.nodes+8ull*(64*x+y),p)&&p&&
+     get(p+0xc0,n.base)&&get(p+0xc4,n.step)&&get(p+0xc8,n.samples)&&
+     get(p+0xd0,n.size)&&get(p+0xd2,n.lod)&&get(p+0x8b,n.sectorShift);
+ }
+ bool copy(uintptr_t p,uint32_t*out,size_t count){return count==at::Words&&!(p&3)&&read(p,out,count*4);}
+ bool camera(at::Camera&c){
+  uintptr_t s=0,s2=0;int st=-1,st2=-1;float a[23]{},b[23]{};
+  if(!system_read(base,s,st)||st!=13||!read(s+0x288,a,sizeof a)||!read(s+0x288,b,sizeof b)||
+     memcmp(a,b,sizeof a)||!system_read(base,s2,st2)||s!=s2||st2!=13)return false;
+  c.pos={a[3],a[7],a[11]};c.right={a[0],a[4],a[8]};c.forward={a[1],a[5],a[9]};c.up={a[2],a[6],a[10]};
+  if(!std::isfinite(a[21])||a[21]<=.001f)return false;
+  c.tanX=std::abs(double(a[20])/a[21]);c.tanY=std::abs(double(a[22])/a[21]);
+  return at::camera_ok(c);
+ }
+};
+static Runtime runtime;
+static std::mutex guard;
+static std::atomic<uint32_t> apiStatus{AT_NOT_READY};
+static Layout verifiedLayout{};
+static uint64_t verifiedAt=0;
+static unsigned generation=0;
+static bool ready(Layout&l){
+ if(apiStatus.load()!=AT_OK)return false;
+ if(GetTickCount64()-verifiedAt>5000||!runtime.current(l)||!same(l,verifiedLayout)){
+  apiStatus.store(AT_NOT_READY);return false;
+ }
+ return true;
+}
+static const char* status_name(ATStatus s){
+ switch(s){case AT_OK:return "OK";case AT_NOT_READY:return "NOT_READY";case AT_OUTSIDE:return "OUTSIDE";case AT_UNVERIFIED:return "UNVERIFIED";case AT_CHANGED:return "CHANGED";case AT_SEAM:return "SEAM";case AT_NO_HIT:return "NO_HIT";case AT_UNSUPPORTED:return "UNSUPPORTED_LOD";case AT_BUDGET:return "BUDGET";default:return "BAD_ARGUMENT";}
+}
+static ATStatus query_height(double x,double y,double&out){
+ if(!std::isfinite(x)||!std::isfinite(y))return AT_BAD_ARGUMENT;
+ if(!at::inside(x,y))return AT_OUTSIDE;
+ Layout l{};if(!ready(l))return AT_NOT_READY;
+ at::Batch<Runtime> b(runtime,l);double z=0;
+ auto s=at::height_at(b,x,y,z);if(s!=AT_OK)return s;
+ s=b.finish();if(s!=AT_OK){apiStatus.store(AT_NOT_READY);return s;}
+ out=z;return AT_OK;
+}
+static ATStatus query_cursor(at::RayHit&hit,at::Camera&c,double radius,std::array<at::Vec,at::RingPoints>*ring,ATStatus&brushStatus){
+ Layout l{};if(!ready(l))return AT_NOT_READY;
+ if(!runtime.camera(c))return AT_NOT_READY;
+ at::Batch<Runtime>b(runtime,l);at::RayHit local{};
+ auto s=at::raycast(b,c.pos,c.forward,100,local);if(s!=AT_OK)return s;
+ brushStatus=AT_OK;
+ if(ring)brushStatus=at::brush(b,local.p,radius,*ring);
+ s=b.finish();if(s!=AT_OK){apiStatus.store(AT_NOT_READY);return s;}
+ // Camera refers to the beginning of this short read-only batch; no engine object is retained.
+ hit=local;return AT_OK;
+}
+extern "C" AT_API uint32_t AT_GetHeight(double x,double y,double*out_z){
+ if(!out_z)return AT_BAD_ARGUMENT;
+ try{std::lock_guard<std::mutex> g(guard);double z=0;auto s=query_height(x,y,z);if(s==AT_OK)*out_z=z;return s;}catch(...){return AT_NOT_READY;}
+}
+extern "C" AT_API uint32_t AT_GetCursor(ATPoint*out_point){
+ if(!out_point)return AT_BAD_ARGUMENT;
+ try{std::lock_guard<std::mutex>g(guard);at::RayHit h{};at::Camera c{};ATStatus dummy{};
+ auto s=query_cursor(h,c,0,nullptr,dummy);if(s==AT_OK)*out_point={h.p.x,h.p.y,h.p.z,h.distance};return s;}catch(...){return AT_NOT_READY;}
+}
+extern "C" AT_API uint32_t AT_GetStatus(){try{std::lock_guard<std::mutex>g(guard);Layout l{};return ready(l)?AT_OK:AT_NOT_READY;}catch(...){return AT_NOT_READY;}}
+static bool verify(FILE*f,Layout l){
+ at::Batch<Runtime>b(runtime,l);
+ constexpr int sectors[][2]={{0,0},{9,13},{16,23},{31,29},{37,41},{56,8},{60,60},{20,50}};
+ for(auto&p:sectors)b.verify_sector(p[0],p[1]);
+ auto status=b.finish();unsigned matches=b.unique();
+ bool ok=status==AT_OK&&matches>=3;
+ if(ok){verifiedLayout=l;verifiedAt=GetTickCount64();apiStatus.store(AT_OK);}
+ else apiStatus.store(AT_NOT_READY);
+ fprintf(f,"VERIFY anchors=%u/8 result=%s scanner=OFF generation=%u\n",matches,ok?"PASS":status_name(status==AT_OK?AT_UNVERIFIED:status),generation);fflush(f);
+ return ok;
+}
+static void xy_tests(FILE*f){
+ constexpr double pts[][2]={{2023.849,1864.196},{63.99,24.5},{64,24.5},{64.01,24.5},{64,64},{4095.9,4095.9},{4096,1},{-0.01,0}};
+ for(auto&p:pts){double z=0;auto s=query_height(p[0],p[1],z);fprintf(f,"HEIGHT XY x=%.3f y=%.3f status=%s",p[0],p[1],status_name(s));if(s==AT_OK)fprintf(f," z=%.4f",z);fputc('\n',f);}
+ fflush(f);
+}
+static bool camera_static_check(FILE*f,uintptr_t base){
+ uintptr_t camera=0,state=0,running=0;char name[8]{};
+ bool ok=match(base+0x393dd6,"488b0de37a5904488bfa488b01ff9030040000")&&rip(base,0x393dd6,3,7,0x492b8c0)&&
+ match(base+0x5d7a40,"488d8188020000c3")&&match(base+0x8672d0,"8b81e02a0000c3")&&
+ match(base+0x9b9d04,"4863c14883f80e730c488d0d2c426e03488b04c1c3")&&
+ match(base+0x5393c8,"f30f59c1f30f114b54f30f59c2f30f1143500f28c7f30f59c1f30f108c2488000000f30f114b6cf30f59c2f30f59d1f30f114358")&&
+ get(base+VSystem+0x430,camera)&&camera==base+0x5d7a40&&get(base+VSystem+196*8,state)&&state==base+0x8672d0&&
+ get(base+0x409dfa8,running)&&running==base+0x40a1838&&read(running,name,8)&&!memcmp(name,"RUNNING",8);
+ fprintf(f,"CAMERA / SYSTEM STATE static=%s (RUNNING=13)\n",ok?"PASS":"FAIL");return ok;
+}
+static bool chord(int key){return (GetAsyncKeyState(VK_CONTROL)&0x8000)&&(GetAsyncKeyState(VK_MENU)&0x8000)&&(GetAsyncKeyState(key)&0x8000);}
 static DWORD WINAPI run(void*){
- // Keep the diagnostic worker's code mapped until process exit.
- HMODULE pin=nullptr; if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(self),&pin))return 0;
+ HMODULE pin=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(self),&pin))return 0;
  wchar_t path[MAX_PATH];DWORD len=GetModuleFileNameW(self,path,MAX_PATH);if(!len||len>=MAX_PATH)return 0;
  auto slash=wcsrchr(path,L'\\');if(!slash)return 0;
  if(wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrain.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"ArchitectTerrain 1.6.2 Alpha 4-5 Rev.2 | READ ONLY | NO ENGINE CALLS | NO HEIGHT API\n");
- fprintf(f,"REFERENCE file_extent=%d file_unit=%g leaves=4096 material_weight_nonzero=%llu invalid=%llu (weights UNVERIFIED)\n",file_extent,file_unit,file_weight_nonzero,file_weight_invalid);fflush(f);
+ fprintf(f,"Architect Terrain 1.6.2 Alpha 6-7 | READ ONLY | SCANNER OFF | HEIGHT API v1\n");fflush(f);
  uintptr_t base=0;for(int i=0;i<120&&!base;++i){base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!base)Sleep(1000);}
  if(!base){fprintf(f,"STOP WHGame.dll missing\n");fclose(f);return 0;}
  bool ok=pe_check(f,base);
- for(auto& a:anchors){bool pass=match(base+a.rva,a.hex);fprintf(f,"ANCHOR %s RVA=%08X legacy_target=%08X %s\n",a.name,a.rva,a.target,pass?"PASS":"FAIL");ok&=pass;}
- for(auto& a:required_extra){bool pass=match(base+a.rva,a.hex);fprintf(f,"ANCHOR %s RVA=%08X %s\n",a.name,a.rva,pass?"PASS":"FAIL");ok&=pass;}
- bool ripok=rip(base,0x3493ca1,3,7,0x54950a0)&&rip(base,0x3493cb2,1,5,0x44538c)&&
- rip(base,0x354122c,5,9,0x491e100)&&rip(base,0x4453ae,4,8,0x491e0e8)&&
- rip(base,0x445459,1,5,0x4a231c)&&rip(base,0x21dd29a,2,6,0x491e0fc);
- fprintf(f,"RIP TARGETS %s | ABI inferred only, no calls\n",ripok?"PASS":"FAIL");
- if(!ok||!ripok){fprintf(f,"STOP incompatible PE or signatures\n");fclose(f);return 0;}
- void* storage=VirtualAlloc(nullptr,sizeof(Arena),MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
- Arena* a=storage?::new(storage) Arena:nullptr;
- MEMORY_BASIC_INFORMATION stack{};int marker=0;
- if(!a||!VirtualQuery(&marker,&stack,sizeof stack)){fprintf(f,"STOP scratch/stack identification failed\n");if(a)VirtualFree(a,0,MEM_RELEASE);fclose(f);return 0;}
- uintptr_t stackBase=(uintptr_t)stack.AllocationBase;init_index(a);
- Layout previous{};ScanState scan{};uint64_t nextProbe=0;unsigned evidence=0,probeCursor=0;bool hadMap=false;
+ for(auto&a:anchors){bool pass=match(base+a.rva,a.hex);fprintf(f,"ANCHOR %s %s\n",a.name,pass?"PASS":"FAIL");ok&=pass;}
+ for(auto&a:required_extra){bool pass=match(base+a.rva,a.hex);fprintf(f,"ANCHOR %s %s\n",a.name,pass?"PASS":"FAIL");ok&=pass;}
+ bool ripok=rip(base,0x3493ca1,3,7,0x54950a0)&&rip(base,0x3493cb2,1,5,0x44538c)&&rip(base,0x354122c,5,9,0x491e100)&&rip(base,0x4453ae,4,8,0x491e0e8)&&rip(base,0x445459,1,5,0x4a231c)&&rip(base,0x21dd29a,2,6,0x491e0fc);
+ if(!ok||!ripok||!camera_static_check(f,base)){fprintf(f,"STOP unsupported binary\n");fclose(f);return 0;}
+ {std::lock_guard<std::mutex> g(guard);runtime.base=base;}
+ Overlay overlay;bool overlayOk=overlay.init(self);fprintf(f,"OVERLAY init=%d (windowed/borderless only)\n",overlayOk);
+ bool enabled=false,wasT=false,wasUp=false,wasDown=false,had=false;double radius=5;Layout prior{};
+ uint64_t nextVerify=0,nextCursorLog=0;int previousState=-2;bool testsDone=false;
  for(;;){
-   if((uintptr_t)GetModuleHandleW(L"WHGame.dll")!=base){fprintf(f,"STOP module changed\n");break;}
-   Layout l{};bool good=layout(base,l);
-   if(!good){
-     if(hadMap||GetTickCount64()>=nextProbe){fprintf(f,"WAIT layout not ready (no cached pointers or heights used)\n");fflush(f);nextProbe=GetTickCount64()+30000;}
-     hadMap=false;previous={};scan={};evidence=0;probeCursor=0;Sleep(1000);continue;
-   }
-   if(!hadMap||!same(l,previous)){fprintf(f,"LAYOUT GENERATION CHANGED; reset scan and evidence\n");previous=l;scan={};evidence=0;probeCursor=0;nextProbe=0;hadMap=true;}
-   if(GetTickCount64()>=nextProbe){evidence=probe(f,base,l,a,stackBase,probeCursor);nextProbe=GetTickCount64()+30000;}
-   if(!evidence){Layout check{};if(layout(base,check)&&same(l,check))scan_slice(f,l,a,stackBase,scan);}
-   Sleep(1000);
+   if((uintptr_t)GetModuleHandleW(L"WHGame.dll")!=base){apiStatus.store(AT_NOT_READY);break;}
+   overlay.pump();RECT rect{};bool focused=overlayOk&&overlay.target(rect);
+   bool t=focused&&chord('T'),up=focused&&chord(VK_UP),down=focused&&chord(VK_DOWN);
+   if(t&&!wasT){enabled=!enabled;fprintf(f,"PREVIEW enabled=%d\n",enabled);}
+   if(up&&!wasUp){radius=std::min(30.,radius+1);fprintf(f,"RADIUS %.0f\n",radius);}
+   if(down&&!wasDown){radius=std::max(1.,radius-1);fprintf(f,"RADIUS %.0f\n",radius);}
+   wasT=t;wasUp=up;wasDown=down;
+   try{
+    std::lock_guard<std::mutex>g(guard);
+    uintptr_t sys=0;int state=-1;if(!system_read(base,sys,state))state=-1;
+    if(state!=previousState){fprintf(f,"SYSTEM STATE %d -> %d\n",previousState,state);previousState=state;}
+    Layout l{};bool good=runtime.current(l);
+    if(!good){
+      if(had){fprintf(f,"GENERATION closed; height API invalidated\n");had=false;++generation;}
+      apiStatus.store(AT_NOT_READY);testsDone=false;nextVerify=0;
+    }else{
+      if(!had||!same(l,prior)){
+        ++generation;apiStatus.store(AT_NOT_READY);prior=l;had=true;nextVerify=0;testsDone=false;
+        fprintf(f,"GENERATION %u opened terrain=%p grid=%p nodes=%p world=%d unit=%g\n",generation,(void*)l.terrain,(void*)l.grid,(void*)l.nodes,l.worldExtent,l.unit);
+      }
+      uint64_t now=GetTickCount64();
+      if(now>=nextVerify){bool pass=verify(f,l);nextVerify=now+(pass?3000:1000);if(pass&&!testsDone){xy_tests(f);testsDone=true;}}
+    }
+    if(enabled&&focused&&good){
+      OverlayFrame frame{};at::RayHit hit{};at::Camera cam{};std::array<at::Vec,at::RingPoints>ring{};ATStatus bs=AT_NOT_READY;
+      auto s=query_cursor(hit,cam,radius,&ring,bs);
+      if(s==AT_OK){
+       double aspect=double(rect.right-rect.left)/double(rect.bottom-rect.top);
+       bool projection=std::abs((cam.tanX/cam.tanY)/aspect-1)<.15;
+       frame.hit=bs==AT_OK&&projection;
+       if(frame.hit)for(unsigned i=0;i<at::RingPoints;i++)frame.visible[i]=at::project(cam,ring[i],frame.points[i]);
+       swprintf_s(frame.label,sizeof(frame.label)/sizeof(frame.label[0]),L"TERRAIN PREVIEW | X %.2f Y %.2f Z %.2f | R %.0f m | %ls",hit.p.x,hit.p.y,hit.p.z,radius,!projection?L"PROJECTION MISMATCH":bs==AT_OK?L"READ ONLY":L"BRUSH UNAVAILABLE");
+      }else swprintf_s(frame.label,sizeof(frame.label)/sizeof(frame.label[0]),L"TERRAIN PREVIEW | no verified hit | R %.0f m | CTRL ALT T",radius);
+      overlay.show(rect,frame);
+      if(GetTickCount64()>=nextCursorLog){
+        fprintf(f,"CURSOR status=%s brush=%s radius=%.0f cam=%.3f,%.3f,%.3f dir=%.4f,%.4f,%.4f",status_name(s),status_name(bs),radius,cam.pos.x,cam.pos.y,cam.pos.z,cam.forward.x,cam.forward.y,cam.forward.z);
+        if(s==AT_OK)fprintf(f," hit=%.3f,%.3f,%.3f distance=%.3f projected=%d",hit.p.x,hit.p.y,hit.p.z,hit.distance,frame.hit);
+        fputc('\n',f);fflush(f);nextCursorLog=GetTickCount64()+1000;
+      }
+    }else overlay.hide();
+   }catch(...){apiStatus.store(AT_NOT_READY);overlay.hide();fprintf(f,"READ ERROR exception; fail closed\n");fflush(f);Sleep(100);}
+   fflush(f);Sleep(enabled?65:150);
  }
- VirtualFree(a,0,MEM_RELEASE);fclose(f);return 0;
+ overlay.hide();fclose(f);return 0;
 }
 BOOL WINAPI DllMain(HINSTANCE h,DWORD reason,LPVOID){
  if(reason==DLL_PROCESS_ATTACH){self=h;DisableThreadLibraryCalls(h);HANDLE t=CreateThread(nullptr,0,run,nullptr,0,nullptr);if(t)CloseHandle(t);}
