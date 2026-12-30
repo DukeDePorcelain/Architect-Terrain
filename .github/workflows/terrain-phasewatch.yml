@@ -1,0 +1,28 @@
+name: Architect Terrain Alpha 10D Phase Watch Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [architect-terrain-alpha10d]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S phasewatch -B build-phasewatch -A x64
+      - run: cmake --build build-phasewatch --config Release
+      - run: ctest --test-dir build-phasewatch -C Release --output-on-failure
+      - run: python phasewatch/audit_imports.py build-phasewatch/Release/ArchitectTerrainPhaseWatch.asi
+      - name: Hash ASI
+        shell: pwsh
+        run: (Get-FileHash build-phasewatch/Release/ArchitectTerrainPhaseWatch.asi).Hash | Set-Content -Encoding ascii build-phasewatch/Release/ASI_SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-1.6.2-Alpha10D-Win64
+          path: |
+            build-phasewatch/Release/ArchitectTerrainPhaseWatch.asi
+            build-phasewatch/Release/ASI_SHA256.txt
+            phasewatch/README_ALPHA10D_RU.txt
+            phasewatch/ABI_CHECK.txt
+            phasewatch/STATIC_RESULTS.txt
+            phasewatch/OFFLINE_TESTS.txt
+          if-no-files-found: error

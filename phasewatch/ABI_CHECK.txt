@@ -1,0 +1,74 @@
+Architect Terrain 1.6.2 Alpha 10D — static investigation
+Target: KCD2 1.5.3, WHGame(5).dll and WHGame(2).dll identical SHA256
+b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+PE x64 timestamp 699C44D3, SizeOfImage 05B2B000, preferred base 180000000.
+All addresses below are RVAs, not process addresses.
+
+1. Prior session, ArchitectTerrainMeshPlan.log (Alpha10C Rev2)
+8 requests: 6 stable footprints, 2 cursor refusals. Four single-leaf and
+two double-leaf footprints, six ancestor levels; 25 visited nodes each.
+All six: global waiting=0, active=0, target job pointers absent.
+Same terrain, root, dispatcher on all six. This cannot prove reload safety,
+thread ownership, absence of unobserved jobs or safety of the next instruction.
+
+2. Native local invalidation
+CTerrain vtable 4031B50 slot 19 (+98): C75958. Evidence: RTTI CTerrain; RCX=this,
+RDX=const AABB* (6 floats, 24 bytes). Reads root [RCX+28], passes root RCX,
+DL=1, R8=AABB to 740FA0. Root null results in no action.
+740FA0 releases material handles, mesh smart pointer at owner+830, destroys
+owner (838 bytes), clears node+E0 and recursively visits children (stride 188).
+222D6D8: strict 3D overlap against native bbox at node+12C, including Z extension
+at +144. Null AABB visits the entire tree. Neither wrapper nor release establishes
+a terrain worker fence, render fence or main thread ownership. Do not call.
+The native deformation path 35411D0 -> 3541458 uses DL=0, R8=null for individual
+nodes and has extra state/cache side effects; 35453A0 and serialization slot22
+use that routine. It is not a pure mesh rebuild. No reason to call it here.
+
+3. Dispatcher and synchronization
+[terrain+238] dispatcher, waiting vector +10/18/20, active +28/30/38.
+9F2A50 QueueJob -> 9F2D1C; native callers 794FE2, 3556A39.
+9F2B6C: RCX dispatcher, DL bool, R8 pass-info reference.
+Acquires two lock-like members at +40,+50 via 3D928C.
+Tests both state counters in job object [node+A0], pointers [+0,+8], each +10.
+When both zero, calls finish 5214B4, releases job then clears node+A0.
+Releases locks at 9F2CF9 and tail jump 9F2D15 -> 42DEB4.
+Direct E8/E9 scan found 9F296C (dispatcher destructor) and thunk 23C9B37 only;
+no direct caller of thunk or absolute pointer reference found in file. This
+does NOT exclude computed calls, optimized/inlined paths, or different renderer paths.
+Legacy 2016 terrain_render.cpp UpdateSectorMeshes calls SyncAllJobs(false,passInfo)
+and 3DEngineRender.cpp calls UpdateSectorMeshes after visible sectors, before
+EF_EndEf3D. Legacy 2019 has similar mechanics. Neither proves matching retail
+call-site. Destructor force=true uses temporary pass-info; NOT a reusable entry.
+3555FE0 removes queue references during node destruction; no proven worker join.
+Empty vectors and zero state counters are observations, not a held lock or fence.
+No construction of SRenderingPassInfo, no forced wait, no call or lock acquisition
+from the module. Render thread and streamed asset lifetimes remain unproven.
+
+4. Actual game frame anchor newly checked
+KCDS Client/runtime/core/engine_natives.cpp pattern for CCryAction::Update has
+exactly one match at 6676C0. RTTI CCryAction, vtable 4045DC8 slot 10.
+Prologue stores R8/RDX in shadow space, consumes R9D flags, RCX object.
+Return at 667941 uses AL from R12B. KCDS forwards (self,a,b,c) and runs its
+own callback after original. This confirms candidate frame entry/return ABI
+at register level, not complete parameter types, thread ownership, phase or fences.
+No hook in Alpha10D; no assumption that a post-Update callback is safe.
+C3DEngine ctor at A6CCC8 calls GetCurrentThreadId thunk at A6D0BA but its return
+is overwritten by following MOV RAX; no reliable main thread field was established.
+Foreground window thread and observer thread IDs logged separately, NOT engine
+main-thread proof. No reuse of stable module hooks.
+
+5. CPU mesh builder
+9F3090 -> 9F30ED -> 486960 -> 486BB0 -> 48771C reads height range at node+C0,
+sample pointer node+C8, high 12 bits, scale and base. This confirms this CPU
+builder can consume the changed words. Does not prove visible ground uses that
+builder for all LODs, or that GPU height resources update in retail.
+Reported gameplay: Alpha9 changed collision, visible hill absent even after
+movement away/return. Do not treat mesh update as proven.
+
+6. Decision
+Mutation gate permanently closed. 10D performs a bounded 12-second observer
+and copy-only journal exercise. Future real edit requires actual execution
+evidence of frame callback/thread, exclusion of terrain producers, completed
+worker tasks and renderer lifetime/fence, valid node ownership for entire edit
+and undo, and verified rebuild (including rollback) on appropriate LODs.
+No prototype calls or direct game writes in 10D. No global CVars or patching.

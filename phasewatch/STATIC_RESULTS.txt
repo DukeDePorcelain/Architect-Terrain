@@ -1,0 +1,38 @@
+PASS reset_wrapper RVA=00C75958 bytes match; unique
+PASS release_entry RVA=00740FA0 bytes match; unique
+PASS surface_loop RVA=00740FCD bytes match; unique
+PASS release_mesh RVA=00741088 bytes match; unique
+PASS release_owner RVA=00741023 bytes match; unique
+PASS recursive RVA=0074105F bytes match; unique
+PASS box_branch RVA=0222D6D8 bytes match; unique
+PASS get_box RVA=00524008 bytes match; unique
+PASS remove_job_call RVA=00740049 bytes match; unique
+PASS build_vertex_call RVA=009F30E2 bytes match; unique
+PASS vertex_sample_lookup RVA=00486B6E bytes match; unique
+PASS vertex_decode RVA=00487749 bytes match; unique
+PASS leaf_sample_getter RVA=00487B50 bytes match; unique
+PASS cryaction_update RVA=006676C0 bytes match; unique
+PASS cryaction_return RVA=0066793C bytes match; unique
+PASS sync_entry RVA=009F2B6C bytes match; unique
+PASS sync_locks RVA=009F2B89 bytes match; unique
+PASS sync_unlock RVA=009F2CF4 bytes match; unique
+PASS sync_thunk RVA=023C9B37 bytes match; exact RVA only
+PASS call 00C7596A -> 00740FA0
+PASS call 00741074 -> 00740FA0
+PASS call 0222D6DD -> 00524008
+PASS call 00741096 -> 003C8B2C
+PASS call 0074109D -> 0129D5B4
+PASS call 0074005F -> 03555FE0
+PASS call 03541458 -> 00740FA0
+PASS call 009F30ED -> 00486960
+PASS call 00486BB0 -> 0048771C
+PASS call 009F296C -> 009F2B6C
+PASS call 009F2B99 -> 003D928C
+PASS call 009F2BAA -> 003D928C
+PASS call 009F2CF9 -> 0042DEB4
+PASS jump 023C9B37 -> 009F2B6C
+PASS jump 009F2D15 -> 0042DEB4
+PASS RTTI .?AVCTerrain@@ vtable 04031B50 slot 19 -> 00C75958
+PASS RTTI .?AUCTerrainNode@@ vtable 03B023A0 slot 4 -> 00524008
+PASS RTTI .?AVCCryAction@@ vtable 04045DC8 slot 10 -> 006676C0
+PASS exact-build static audit; NOT permission to invoke the engine

@@ -1,0 +1,24 @@
+Linux GCC 14, C++17: direct compilation and execution with asserts enabled.
+PASS test_phase: 32 phase evidence combinations, mutation never authorized,
+     counter changes and statistics.
+PASS test_lab: 2812 accepted cursor cells, 36 samples, material bits,
+     quantization, exact rollback, all write/rollback failure positions,
+     changed identity and unknown mutation refusal (synthetic memory only).
+PASS test_plan: strict 3D overlap, boundary, four leaves, stale snapshots,
+     invalid tree, traversal budget.
+PASS test_trace: bounded queue headers, area, material/outside differences,
+     field change, rollback.
+PASS test_decode: LOD, stride, 2D ordering, requantization, swapped-axis rejection,
+     corrupted/flat rejection.
+PASS test_height: ray traversal, brush, projection, bounds, seams, LOD refusal,
+     header/data/world invalidation.
+PASS phasewatch.cpp syntax check against local Win32 declaration shim
+     (not a Windows SDK or link test).
+PASS exact WHGame static anchor audit: STATIC_RESULTS.txt.
+Original game binary is NOT included in archive.
+CMake and MSVC unavailable in local environment; six tests run via g++ directly.
+Windows x64 build, CTest, PE import audit and game run: pending GitHub Actions/user.
+No runtime geometry operation; tests do NOT validate a native call or game rollback.
+PASS all six ASan/UBSan runs with detect_leaks=0 (LeakSanitizer cannot run
+under this host's tracing sandbox; no leak check claimed).
+PowerShell scripts and optional WPR recording not executed on Windows here.
