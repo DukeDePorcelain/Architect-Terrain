@@ -1,0 +1,8 @@
+PASS exact SHA256 / PE / original anchors + added unload/build/SetBBox/RVA/RTTI
+PASS 10 native portable C++17 tests: brush, gate, life, frame, phase, lab, plan,
+trace, decode, height. Test gate all 1024 evidence masks remain hard-blocked.
+PASS brush ASan/UBSan and gate ASan/UBSan (LeakSanitizer disabled, host ptrace).
+PASS Python lifetime and targeted timeline analysis; address reuse / incomplete pairs.
+PASS Windows translation-unit syntax with host API shim only.
+PENDING MSVC x64 compile, PE import audit on actual new ASI, PowerShell on Windows,
+in-game validation of newly added SetBBox observer and rollbacks.

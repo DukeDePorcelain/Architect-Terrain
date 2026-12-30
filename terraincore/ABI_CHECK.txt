@@ -1,0 +1,18 @@
+Exact WHGame.dll SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2.
+MS x64 ABI. PE timestamp 699C44D3 image 05B2B000. RVAs, not absolute addresses.
+Existing Alpha10F 3 original slots: renderer slot165 00A62E24 (RCX this,
+EDX/R8D flags,R9 pass); CRenderMesh primary vtable 03A51DE8 slot0 0057F6B4
+(deleting destructor RCX this,EDX flags,RAX original pointer); slot2 00793428
+(Release RCX this, EAX signed count). No dereference after release/destruction.
+NEW slot36 (+120) 00521C00 CRenderMesh::SetBBox: RCX this, RDX min Vec3 const&,
+R8 max Vec3 const&, void return. Exact binary 521C00..521C2C stores six floats
+into this+184..198. Legacy IRenderMesh.h:185 confirms signature.
+Native terrain builder call at 523F0A, return 523F10, passes stack Vec3 refs
+after mesh transfer, return ignored. Only observer; always forward original.
+Renderer slot191 (+5F8) 00792AE4 checked but NOT hooked or invoked directly.
+SetBBox callback only logs native caller 523F10 with target XY AABB or address match.
+Runtime exact signature/slot checks; offline exact SHA-256 + PE RTTI/vtable.
+All four slots changed with local VirtualProtect + atomic CAS, checked protection,
+restored reverse installation order; unloaded code never called (module pinned).
+No forced locks, code detours, thread suspension, world writes, or GPU flush.
+Risk remains with simultaneous third-party vtable/page changes and delayed callbacks.

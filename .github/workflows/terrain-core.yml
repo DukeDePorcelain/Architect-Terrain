@@ -1,0 +1,32 @@
+name: Architect Terrain Alpha 11 Terrain Core Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [architect-terrain-alpha11]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S terraincore -B build-terraincore -A x64
+      - run: cmake --build build-terraincore --config Release
+      - run: ctest --test-dir build-terraincore -C Release --output-on-failure
+      - run: python terraincore/test_analyzer.py
+      - run: python terraincore/test_core_analyzer.py
+      - run: python terraincore/audit_imports.py build-terraincore/Release/ArchitectTerrainFrameProbe.asi
+      - name: Hash ASI
+        shell: pwsh
+        run: (Get-FileHash build-terraincore/Release/ArchitectTerrainFrameProbe.asi).Hash | Set-Content -Encoding ascii build-terraincore/Release/ASI_SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-1.6.2-Alpha11-Win64
+          path: |
+            build-terraincore/Release/ArchitectTerrainFrameProbe.asi
+            build-terraincore/Release/ASI_SHA256.txt
+            terraincore/README_ALPHA11_RU.txt
+            terraincore/ABI_CHECK.txt
+            terraincore/STATIC_RESULTS.txt
+            terraincore/STATIC_AUDIT_OUTPUT.txt
+            terraincore/OFFLINE_TESTS.txt
+            terraincore/ArchitectTerrainCore.ini.example
+          if-no-files-found: error

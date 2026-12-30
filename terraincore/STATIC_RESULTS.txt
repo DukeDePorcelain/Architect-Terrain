@@ -1,0 +1,38 @@
+INPUTS: Alpha10F source, WHGame(5).dll and matching prior DLL, CryEngine Legacy
+Code/CryEngine/Cry3DEngine/terrain_node.cpp 557–572, terrain.cpp 161–200,
+terrain_sector_render.cpp 544–615, dispatcher 270 onward; IRenderMesh.h:185.
+Previous runtime log had 65536 retained events (13.460 s), 123 drops,
+16995 ReleaseZero, 23732 deleting destructor pairs (all actual tid 10548),
+main tid 36696 and 1077 native frame snapshots, all queue counts zero;
+target sector 31,29 base mesh unchanged, zero matched release/destruction.
+Native release caller counts: 396B2E=16687, 509E87=290, 3C8B65=18.
+Both terrain-adjacent paths observed on main thread. Exit code 0.
+
+NEW STATIC RESULTS:
+PE .pdata 509CD0..509EA6 covers native unload procedure, direct caller 509C97.
+509BD8 sets scan count 32, loops terrain pyramid, calls 509CD0 for node.
+509CD0 corresponds strongly to Legacy CTerrainNode::CheckNodeGeomUnload:
+509D8B distance calculation then 509D9A multiplies by passInfo+8 (zoom).
+509DA7 loads last-use stamp node+90, clamps with timer, compares current-16.
+509DC9 compares against float at 40990B0 = 512.0, JBE rejects.
+509DD6..509E36 iterates surface records (node+A8/B0, stride 32, 3 pointers),
+509E7A zeroes pointer then vcall Release 509E84 return 509E87.
+509E38 owner node+E0, 509E89 owner+830 -> 3C8B2C smart release helper;
+509E9F calls 129D5B4 owner destruction, 509E50 clears node+E0.
+This is natural unload procedure, NOT a validated manually callable rebuild.
+
+BUILD CHAIN:
+9F2C51 calls 5214B4 dispatcher completion after two job counters zero.
+5215A2 -> 523BEC native mesh builder. Reads node+A0 job data and node+E0 owner.
+523E6E gets renderer vtable +5F8 (slot191=792AE4; not invoked by mod);
+523E75 string 403F4F0 = TerrainSector passed twice; 523ED8 native create call.
+523EE1 -> 521BB4 smart move assignment to owner+830; releases prior ref at
+521BEF (return 521BF2), transfers new pointer and clears source.
+523EF6 computes node AABB via 524008, 523F0A calls mesh slot36 SetBBox
+(return 523F10); implementation 521C00 stores six floats. This fourth observer
+supplies a direct marker downstream of native create/assignment, not GPU completion.
+Native frame boundary 4E6669 occurs after non-force dispatcher sync.
+Forced sync site 9F296C is dispatcher destruction; locks released on return.
+No proof of preventing new producers, lifetime exclusion, GPU fence, or ownership.
+No call to ResetTerrainVertBuffers/SyncAllJobs/mesh creation or manual terrain writes.
+Native lifecycle test can prove only observations, not safety of forced reset.

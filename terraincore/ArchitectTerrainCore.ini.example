@@ -1,0 +1,4 @@
+; Optional: save as ArchitectTerrainCore.ini beside WHGame.dll. Private CPU preview only.
+[Preview]
+Radius=3
+Strength=0.5

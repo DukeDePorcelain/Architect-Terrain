@@ -1,0 +1,94 @@
+PASS reset_wrapper RVA=00C75958 bytes match; unique
+PASS release_entry RVA=00740FA0 bytes match; unique
+PASS surface_loop RVA=00740FCD bytes match; unique
+PASS release_mesh RVA=00741088 bytes match; unique
+PASS release_owner RVA=00741023 bytes match; unique
+PASS recursive RVA=0074105F bytes match; unique
+PASS box_branch RVA=0222D6D8 bytes match; unique
+PASS get_box RVA=00524008 bytes match; unique
+PASS remove_job_call RVA=00740049 bytes match; unique
+PASS build_vertex_call RVA=009F30E2 bytes match; unique
+PASS vertex_sample_lookup RVA=00486B6E bytes match; unique
+PASS vertex_decode RVA=00487749 bytes match; unique
+PASS leaf_sample_getter RVA=00487B50 bytes match; unique
+PASS cryaction_update RVA=006676C0 bytes match; unique
+PASS cryaction_return RVA=0066793C bytes match; unique
+PASS sync_entry RVA=009F2B6C bytes match; unique
+PASS sync_locks RVA=009F2B89 bytes match; unique
+PASS sync_unlock RVA=009F2CF4 bytes match; unique
+PASS sync_thunk RVA=023C9B37 bytes match; exact RVA only
+PASS main_thread_store RVA=007A6C5D bytes match; unique
+PASS main_thread_quit RVA=0245CF18 bytes match; unique
+PASS action_system_update RVA=0066781E bytes match; unique
+PASS system_update_entry RVA=00667AC4 bytes match; unique
+PASS system_update_return RVA=00668EF9 bytes match; unique
+PASS framework_global RVA=00B8CBD7 bytes match; unique
+PASS native_sync_wrapper RVA=023C9B24 bytes match; unique
+PASS render_sync_site RVA=004E660E bytes match; unique
+PASS render_end_site RVA=004E6649 bytes match; unique
+PASS render_end_entry RVA=00A62E24 bytes match; unique
+PASS mesh_release RVA=00793428 bytes match; unique
+PASS mesh_dtor RVA=0057F6B4 bytes match; unique
+PASS mesh_addref RVA=00793420 bytes match; exact RVA only
+PASS deferred_cleanup RVA=0057F4FC bytes match; unique
+PASS deferred_delete_call RVA=0057F5EA bytes match; exact RVA only
+PASS render_thread_store RVA=019DCFB8 bytes match; unique
+PASS render_thread_cleanup RVA=008676AC bytes match; exact RVA only
+PASS force_destructor_call RVA=009F2967 bytes match; exact RVA only
+PASS force_branch RVA=009F2CB8 bytes match; unique
+PASS smart_replace RVA=003C8B2C bytes match; unique
+PASS frame_index RVA=00580DB4 bytes match; unique
+PASS native_unload_entry RVA=00509CD0 bytes match; unique
+PASS native_unload_call RVA=00509C87 bytes match; unique
+PASS native_unload_scan RVA=00509BD8 bytes match; unique
+PASS native_unload_time_distance RVA=00509DA7 bytes match; unique
+PASS surface_vector RVA=00509DD6 bytes match; unique
+PASS surface_release RVA=00509E7A bytes match; unique
+PASS native_owner_release RVA=00509E89 bytes match; unique
+PASS native_mesh_build_entry RVA=00523BEC bytes match; unique
+PASS mesh_create_dispatch RVA=00523E6E bytes match; unique
+PASS mesh_create_call RVA=00523ECB bytes match; unique
+PASS mesh_transfer RVA=00521BB4 bytes match; unique
+PASS mesh_transfer_release RVA=00521BEC bytes match; exact RVA only
+PASS native_finalize_to_build RVA=0052158F bytes match; unique
+PASS terrain_setbbox_call RVA=00523EFB bytes match; unique
+PASS mesh_setbbox_impl RVA=00521C00 bytes match; unique
+PASS call 00C7596A -> 00740FA0
+PASS call 00741074 -> 00740FA0
+PASS call 0222D6DD -> 00524008
+PASS call 00741096 -> 003C8B2C
+PASS call 0074109D -> 0129D5B4
+PASS call 0074005F -> 03555FE0
+PASS call 03541458 -> 00740FA0
+PASS call 009F30ED -> 00486960
+PASS call 00486BB0 -> 0048771C
+PASS call 009F296C -> 009F2B6C
+PASS call 009F2B99 -> 003D928C
+PASS call 009F2BAA -> 003D928C
+PASS call 009F2CF9 -> 0042DEB4
+PASS call 004E661A -> 023C9B24
+PASS call 008676AC -> 0057F4FC
+PASS call 00509C97 -> 00509CD0
+PASS call 005215A2 -> 00523BEC
+PASS call 00523EE1 -> 00521BB4
+PASS jump 023C9B37 -> 009F2B6C
+PASS jump 009F2D15 -> 0042DEB4
+PASS RTTI .?AVCTerrain@@ vtable 04031B50 slot 19 -> 00C75958
+PASS RTTI .?AUCTerrainNode@@ vtable 03B023A0 slot 4 -> 00524008
+PASS RTTI .?AVCCryAction@@ vtable 04045DC8 slot 10 -> 006676C0
+PASS RTTI .?AVCD3D9Renderer@@ vtable 03DFB0F8 slot 165 -> 00A62E24
+PASS RTTI .?AVCSystem@@ vtable 03DC1888 slot 5 -> 00667AC4
+PASS RTTI .?AVCRenderMesh@@ vtable 03A51DE8 slot 0 -> 0057F6B4
+PASS RTTI .?AVCRenderMesh@@ vtable 03A51DE8 slot 1 -> 00793420
+PASS RTTI .?AVCRenderMesh@@ vtable 03A51DE8 slot 2 -> 00793428
+PASS RTTI .?AVCRenderMesh@@ vtable 03A51DE8 slot 36 -> 00521C00
+PASS RTTI .?AVCD3D9Renderer@@ vtable 03DFB0F8 slot 191 -> 00792AE4
+PASS RIP 007A6C68 -> 0492B9A8
+PASS RIP 0245CF18 -> 0492B9A8
+PASS RIP 00B8CBD7 -> 054960D0
+PASS RIP 023C9B24 -> 054950A0
+PASS RIP 004E660E -> 054950A0
+PASS RIP 004E6649 -> 05495108
+PASS RIP 00509DC9 -> 040990B0
+PASS unload distance 512.0; TerrainSector creation label
+PASS exact-build static audit; NOT permission to invoke the engine
