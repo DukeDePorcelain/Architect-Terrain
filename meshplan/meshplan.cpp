@@ -104,20 +104,20 @@ static DWORD WINAPI run(void*){
  auto slash=wcsrchr(path,L'\\');
  if(!slash||wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrainMeshPlan.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain Mesh Plan Alpha 10C | read-only | no native engine calls, no hooks\n");fflush(f);
+ fprintf(f,"Architect Terrain Mesh Plan Alpha 10C Rev2 | read-only | no native engine calls, no hooks\n");fflush(f);
  Runtime rt{};Api api{};
  for(int i=0;i<120&&!rt.base;i++){rt.base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!rt.base)Sleep(1000);}
  if(!rt.base||!verify_build(f,rt.base)||!mesh_check(f,rt.base)||!plan_check(f,rt.base)){
   fprintf(f,"STOP unsupported build\n");fclose(f);return 0;}
  bool connected=false;for(int i=0;i<120;i++){if(api.init()){connected=true;break;}if(api.mod)break;Sleep(1000);}
  if(!connected){fprintf(f,"STOP Height API v2 missing\n");fclose(f);return 0;}
- fprintf(f,"READY Ctrl+Shift+F6 = one read-only mesh footprint snapshot; no hill created\n");fflush(f);
+ fprintf(f,"READY Ctrl+Alt+M = one read-only mesh footprint snapshot; no hill created\n");fflush(f);
  bool prev=false,armed=false;
  while((uintptr_t)GetModuleHandleW(L"WHGame.dll")==rt.base){
   DWORD pid=0;HWND win=GetForegroundWindow();if(win)GetWindowThreadProcessId(win,&pid);
   bool focus=pid==GetCurrentProcessId();
-  bool down=(GetAsyncKeyState(VK_CONTROL)&0x8000)&&(GetAsyncKeyState(VK_SHIFT)&0x8000)&&
-    !(GetAsyncKeyState(VK_MENU)&0x8000)&&(GetAsyncKeyState(VK_F6)&0x8000);
+  bool down=(GetAsyncKeyState(VK_CONTROL)&0x8000)&&(GetAsyncKeyState(VK_MENU)&0x8000)&&
+    !(GetAsyncKeyState(VK_SHIFT)&0x8000)&&(GetAsyncKeyState('M')&0x8000);
   if(!down)armed=true;
   if(focus&&armed&&down&&!prev){armed=false;fprintf(f,"SNAPSHOT request tick=%llu\n",(unsigned long long)GetTickCount64());try{sample(rt,api,f);}catch(...){fprintf(f,"REFUSE diagnostic allocation/exception - nothing executed\n");}fflush(f);}
   prev=down;Sleep(50);

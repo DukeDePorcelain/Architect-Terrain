@@ -14,7 +14,7 @@ jobs:
       - run: python meshplan/audit_imports.py build-meshplan/Release/ArchitectTerrainMeshPlan.asi
       - uses: actions/upload-artifact@v4
         with:
-          name: Architect-Terrain-1.6.2-Alpha10C-Win64
+          name: Architect-Terrain-1.6.2-Alpha10C-Rev2-Win64
           path: |
             build-meshplan/Release/ArchitectTerrainMeshPlan.asi
             meshplan/README_ALPHA10C_RU.txt
