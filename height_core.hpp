@@ -26,7 +26,10 @@ template<class Source> ATStatus height_at(Source&src,double x,double y,double&z)
  auto s=src.cell(ix,iy,c);if(s!=AT_OK)return s;
  double v=height(c,x-ix,y-iy);if(!std::isfinite(v))return AT_UNVERIFIED;z=v;return AT_OK;
 }
-struct RayHit {Vec p;double distance=0;};
+// Trosky 1m LOD0: the same cap is used by Batch when certifying shared vertices.
+inline constexpr int TerrainSectorSide=64;
+inline constexpr double MaxVerifiedSeam=.11;
+struct RayHit {Vec p;double distance=0;bool seamTransition=false;};
 template<class Source> ATStatus raycast(Source&src,Vec o,Vec d,double limit,RayHit&out){
  if(!finite(o)||!normalize(d)||!std::isfinite(limit)||limit<=0||limit>200)return AT_BAD_ARGUMENT;
  if(!inside(o.x,o.y,src.extent()))return AT_OUTSIDE;
@@ -38,7 +41,7 @@ template<class Source> ATStatus raycast(Source&src,Vec o,Vec d,double limit,RayH
  const double dx=sx?std::abs(1/d.x):inf,dy=sy?std::abs(1/d.y):inf;
  double tx=sx?((ix+(sx>0?1:0))-o.x)/d.x:inf;
  double ty=sy?((iy+(sy>0?1:0))-o.y)/d.y:inf;
- double t=0;
+ double t=0,previousExit=0;bool crossedSector=false;
  for(unsigned step=0;step<600&&t<=limit;++step){
   if(ix<0||iy<0||ix>=src.extent()||iy>=src.extent())return AT_NO_HIT;
   Cell c;auto status=src.cell(ix,iy,c);if(status!=AT_OK)return status;
@@ -47,19 +50,37 @@ template<class Source> ATStatus raycast(Source&src,Vec o,Vec d,double limit,RayH
   double cut=std::abs(sum)>eps?(1-(o.x-ix+o.y-iy))/sum:inf;
   auto delta=[&](double k){Vec p=o+d*k;return p.z-height(c,p.x-ix,p.y-iy);};
   double f0=delta(t);
-  // Cannot certify a terrain-only ray starting below the surface or jumping across a seam.
-  if(f0< -eps)return step==0?AT_NO_HIT:AT_SEAM;
+  if(!std::isfinite(f0))return AT_UNVERIFIED;
+  if(f0< -eps){
+   if(step==0)return AT_BELOW_SURFACE;
+   // Both cells have already passed cell() validation (including shared
+   // vertices in Batch). A positive-to-negative sign change at a real
+   // sector boundary can cross the small, verified quantization step.
+   // Return the boundary intersection ON THE RAY, never an averaged Z.
+   // Never accept the same jump inside a sector or an oversized seam.
+   if(crossedSector&&previousExit>0&&previousExit-f0<=MaxVerifiedSeam+eps){
+    out={o+d*t,t,true};return AT_OK;
+   }
+   return AT_SEAM;
+  }
   if(std::abs(f0)<=eps){out={o+d*t,t};return AT_OK;}
   double a=t;
   double stops[2]={cut>t+eps&&cut<end-eps?cut:end,end};
   for(double b:stops){
     double f1=delta(b);
-    if(f1<=0){double h=a+(b-a)*f0/(f0-f1);Vec p=o+d*h;p.z=height(c,p.x-ix,p.y-iy);out={p,h};return AT_OK;}
+    if(!std::isfinite(f1))return AT_UNVERIFIED;
+    if(f1<=0){double h=a+(b-a)*f0/(f0-f1);Vec p=o+d*h;
+      // Keep position on the normalized ray and verify the residual rather than snapping Z.
+      if(!finite(p)||std::abs(p.z-height(c,p.x-ix,p.y-iy))>1e-7)return AT_UNVERIFIED;
+      out={p,h};return AT_OK;}
     a=b;f0=f1;
   }
   if(end>=limit)return AT_NO_HIT;
+  int oldX=ix,oldY=iy;
   if(tx<=end+eps){ix+=sx;tx+=dx;}
   if(ty<=end+eps){iy+=sy;ty+=dy;}
+  crossedSector=ix>=0&&iy>=0&&(oldX/TerrainSectorSide!=ix/TerrainSectorSide||oldY/TerrainSectorSide!=iy/TerrainSectorSide);
+  previousExit=f0;
   t=end;
  }
  return AT_BUDGET;

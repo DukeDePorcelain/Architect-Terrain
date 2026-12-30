@@ -2,7 +2,7 @@ name: Architect Terrain Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [architect-terrain-alpha67]
+    branches: [architect-terrain-alpha67-r4]
 jobs:
   build:
     runs-on: windows-latest
@@ -13,7 +13,7 @@ jobs:
       - run: ctest --test-dir build -C Release --output-on-failure
       - uses: actions/upload-artifact@v4
         with:
-          name: Architect-Terrain-1.6.2-Alpha67-Win64
+          name: Architect-Terrain-1.6.2-Alpha67-Rev4-Win64
           path: |
             build/Release/ArchitectTerrain.asi
             README.txt

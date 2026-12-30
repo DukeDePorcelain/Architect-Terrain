@@ -5,7 +5,7 @@
 #include <memory>
 #include <cstring>
 namespace at {
-constexpr unsigned Sectors=64,Side=64,Grid=65,Words=Grid*Grid,MaxTouched=32;
+constexpr unsigned Sectors=64,Side=TerrainSectorSide,Grid=Side+1,Words=Grid*Grid,MaxTouched=32;
 inline bool geometry(const Layout& l){
  return l.width==64&&l.shift==6&&l.units==4096&&l.sectorMetres==64&&l.worldExtent==4096&&l.unit==1&&l.inv==1;
 }
@@ -39,12 +39,17 @@ template<class Source> class Batch {
    float z=0;if(!decode(main,z))return AT_UNVERIFIED;
    int ax=std::min(wx/64,63),ay=std::min(wy/64,63);
    int bx=(wx>0&&wx<4096&&wx%64==0)?ax-1:ax,by=(wy>0&&wy<4096&&wy%64==0)?ay-1:ay;
+   // At a four-sector junction validate all six pairs, not only the owner.
+   float heights[4]{z},steps[4]{main->n.step};unsigned count=1;
    for(int x=bx;x<=ax;++x)for(int y=by;y<=ay;++y){
      if(x==ownerX&&y==ownerY)continue;
      const Copy*c=nullptr;s=fetch(x,y,c);if(s!=AT_OK)return s;
      float other=0;if(!decode(c,other))return AT_UNVERIFIED;
-     double tol=std::min(.11,std::max(.055,double(main->n.step)+c->n.step+.005));
-     if(std::abs(double(z)-other)>tol)return AT_SEAM;
+     for(unsigned i=0;i<count;++i){
+       double tol=std::min(MaxVerifiedSeam,std::max(.055,double(steps[i])+c->n.step+.005));
+       if(std::abs(double(heights[i])-other)>tol)return AT_SEAM;
+     }
+     heights[count]=other;steps[count]=c->n.step;++count;
    }
    out=z;return AT_OK;
  }

@@ -11,6 +11,7 @@
 #include <mutex>
 #include <atomic>
 #include <array>
+#include <chrono>
 #define AT_BUILD
 #include "snapshot.hpp"
 #include "anchors.hpp"
@@ -34,9 +35,10 @@ static bool pe_check(FILE*f,uintptr_t b){
  IMAGE_DOS_HEADER dos{};IMAGE_NT_HEADERS64 nt{};
  if(!get(b,dos)||dos.e_magic!=IMAGE_DOS_SIGNATURE||dos.e_lfanew<64||dos.e_lfanew>4096||
  !get(b+dos.e_lfanew,nt)||nt.Signature!=IMAGE_NT_SIGNATURE||nt.FileHeader.Machine!=IMAGE_FILE_MACHINE_AMD64||
- nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC||nt.FileHeader.TimeDateStamp!=0x699c44d3||
- nt.OptionalHeader.SizeOfImage!=0x5b2b000||nt.FileHeader.NumberOfSections>32||
- nt.FileHeader.SizeOfOptionalHeader!=sizeof(IMAGE_OPTIONAL_HEADER64))return false;
+ nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC||nt.FileHeader.NumberOfSections>32||
+ nt.FileHeader.SizeOfOptionalHeader!=sizeof(IMAGE_OPTIONAL_HEADER64)){fprintf(f,"PE header unsupported or unreadable\n");return false;}
+ fprintf(f,"PE build timestamp=%08X expected=699C44D3 image=%08X expected=05B2B000\n",unsigned(nt.FileHeader.TimeDateStamp),unsigned(nt.OptionalHeader.SizeOfImage));
+ if(nt.FileHeader.TimeDateStamp!=0x699c44d3||nt.OptionalHeader.SizeOfImage!=0x5b2b000)return false;
  uintptr_t sections=b+dos.e_lfanew+sizeof(DWORD)+sizeof(IMAGE_FILE_HEADER)+nt.FileHeader.SizeOfOptionalHeader;
  unsigned found=0;constexpr uint32_t checks[]={0x491e0e8,0x491e0fc,0x491e100,0x491e104,0x54950a0};
  for(unsigned i=0;i<nt.FileHeader.NumberOfSections;i++){
@@ -104,7 +106,7 @@ static bool ready(Layout&l){
  return true;
 }
 static const char* status_name(ATStatus s){
- switch(s){case AT_OK:return "OK";case AT_NOT_READY:return "NOT_READY";case AT_OUTSIDE:return "OUTSIDE";case AT_UNVERIFIED:return "UNVERIFIED";case AT_CHANGED:return "CHANGED";case AT_SEAM:return "SEAM";case AT_NO_HIT:return "NO_HIT";case AT_UNSUPPORTED:return "UNSUPPORTED_LOD";case AT_BUDGET:return "BUDGET";default:return "BAD_ARGUMENT";}
+ switch(s){case AT_OK:return "OK";case AT_NOT_READY:return "NOT_READY";case AT_OUTSIDE:return "OUTSIDE";case AT_UNVERIFIED:return "UNVERIFIED";case AT_CHANGED:return "CHANGED";case AT_SEAM:return "SEAM";case AT_NO_HIT:return "NO_HIT";case AT_BELOW_SURFACE:return "BELOW_SURFACE";case AT_UNSUPPORTED:return "UNSUPPORTED_LOD";case AT_BUDGET:return "BUDGET";default:return "BAD_ARGUMENT";}
 }
 static ATStatus query_height(double x,double y,double&out){
  if(!std::isfinite(x)||!std::isfinite(y))return AT_BAD_ARGUMENT;
@@ -115,14 +117,17 @@ static ATStatus query_height(double x,double y,double&out){
  s=b.finish();if(s!=AT_OK){apiStatus.store(AT_NOT_READY);return s;}
  out=z;return AT_OK;
 }
-static ATStatus query_cursor(at::RayHit&hit,at::Camera&c,double radius,std::array<at::Vec,at::RingPoints>*ring,ATStatus&brushStatus){
+static ATStatus query_cursor(at::RayHit&hit,at::Camera&c,double radius,std::array<at::Vec,at::RingPoints>*ring,ATStatus&brushStatus,double*finishMs=nullptr){
  Layout l{};if(!ready(l))return AT_NOT_READY;
  if(!runtime.camera(c))return AT_NOT_READY;
  at::Batch<Runtime>b(runtime,l);at::RayHit local{};
  auto s=at::raycast(b,c.pos,c.forward,100,local);if(s!=AT_OK)return s;
  brushStatus=AT_OK;
  if(ring)brushStatus=at::brush(b,local.p,radius,*ring);
- s=b.finish();if(s!=AT_OK){apiStatus.store(AT_NOT_READY);return s;}
+ auto finishStart=std::chrono::steady_clock::now();
+ s=b.finish();
+ if(finishMs)*finishMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-finishStart).count();
+ if(s!=AT_OK){apiStatus.store(AT_NOT_READY);return s;}
  // Camera refers to the beginning of this short read-only batch; no engine object is retained.
  hit=local;return AT_OK;
 }
@@ -169,7 +174,7 @@ static DWORD WINAPI run(void*){
  auto slash=wcsrchr(path,L'\\');if(!slash)return 0;
  if(wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrain.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain 1.6.2 Alpha 6-7 | READ ONLY | SCANNER OFF | HEIGHT API v1\n");fflush(f);
+ fprintf(f,"Architect Terrain 1.6.2 Alpha 6-7 Rev.4 | READ ONLY | SCANNER OFF | HEIGHT API v1\n");fflush(f);
  uintptr_t base=0;for(int i=0;i<120&&!base;++i){base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!base)Sleep(1000);}
  if(!base){fprintf(f,"STOP WHGame.dll missing\n");fclose(f);return 0;}
  bool ok=pe_check(f,base);
@@ -178,18 +183,22 @@ static DWORD WINAPI run(void*){
  bool ripok=rip(base,0x3493ca1,3,7,0x54950a0)&&rip(base,0x3493cb2,1,5,0x44538c)&&rip(base,0x354122c,5,9,0x491e100)&&rip(base,0x4453ae,4,8,0x491e0e8)&&rip(base,0x445459,1,5,0x4a231c)&&rip(base,0x21dd29a,2,6,0x491e0fc);
  if(!ok||!ripok||!camera_static_check(f,base)){fprintf(f,"STOP unsupported binary\n");fclose(f);return 0;}
  {std::lock_guard<std::mutex> g(guard);runtime.base=base;}
- Overlay overlay;bool overlayOk=overlay.init(self);fprintf(f,"OVERLAY init=%d (windowed/borderless only)\n",overlayOk);
+ Overlay overlay;bool overlayOk=overlay.init(self);fprintf(f,"OVERLAY init=%d (ULW_ALPHA; windowed/borderless only)\n",overlayOk);
  bool enabled=false,wasT=false,wasUp=false,wasDown=false,had=false;double radius=5;Layout prior{};
  uint64_t nextVerify=0,nextCursorLog=0;int previousState=-2;bool testsDone=false;
+ uint64_t changed=0,seam=0,noHit=0,below=0,attempts=0,seamHits=0;
+ double maxQueryMs=0,maxFinishMs=0;
  for(;;){
    if((uintptr_t)GetModuleHandleW(L"WHGame.dll")!=base){apiStatus.store(AT_NOT_READY);break;}
-   overlay.pump();RECT rect{};bool focused=overlayOk&&overlay.target(rect);
+   overlay.pump();RECT rect{};HWND targetWindow=nullptr;bool focused=overlayOk&&overlay.target(rect,targetWindow);
    bool t=focused&&chord('T'),up=focused&&chord(VK_UP),down=focused&&chord(VK_DOWN);
    if(t&&!wasT){enabled=!enabled;fprintf(f,"PREVIEW enabled=%d\n",enabled);}
    if(up&&!wasUp){radius=std::min(30.,radius+1);fprintf(f,"RADIUS %.0f\n",radius);}
    if(down&&!wasDown){radius=std::max(1.,radius-1);fprintf(f,"RADIUS %.0f\n",radius);}
    wasT=t;wasUp=up;wasDown=down;
    try{
+    OverlayFrame frame{};bool present=false;
+    {
     std::lock_guard<std::mutex>g(guard);
     uintptr_t sys=0;int state=-1;if(!system_read(base,sys,state))state=-1;
     if(state!=previousState){fprintf(f,"SYSTEM STATE %d -> %d\n",previousState,state);previousState=state;}
@@ -206,22 +215,36 @@ static DWORD WINAPI run(void*){
       if(now>=nextVerify){bool pass=verify(f,l);nextVerify=now+(pass?3000:1000);if(pass&&!testsDone){xy_tests(f);testsDone=true;}}
     }
     if(enabled&&focused&&good){
-      OverlayFrame frame{};at::RayHit hit{};at::Camera cam{};std::array<at::Vec,at::RingPoints>ring{};ATStatus bs=AT_NOT_READY;
-      auto s=query_cursor(hit,cam,radius,&ring,bs);
+      at::RayHit hit{};at::Camera cam{};std::array<at::Vec,at::RingPoints>ring{};ATStatus bs=AT_NOT_READY;
+      double finishMs=0;auto begin=std::chrono::steady_clock::now();
+      auto s=query_cursor(hit,cam,radius,&ring,bs,&finishMs);
+      double queryMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+      ++attempts;
+      if(s==AT_OK&&hit.seamTransition)++seamHits;
+      if(s==AT_CHANGED||bs==AT_CHANGED)++changed;
+      if(s==AT_SEAM||bs==AT_SEAM)++seam;
+      if(s==AT_NO_HIT)++noHit;
+      if(s==AT_BELOW_SURFACE)++below;
+      maxQueryMs=std::max(maxQueryMs,queryMs);maxFinishMs=std::max(maxFinishMs,finishMs);
       if(s==AT_OK){
        double aspect=double(rect.right-rect.left)/double(rect.bottom-rect.top);
        bool projection=std::abs((cam.tanX/cam.tanY)/aspect-1)<.15;
        frame.hit=bs==AT_OK&&projection;
        if(frame.hit)for(unsigned i=0;i<at::RingPoints;i++)frame.visible[i]=at::project(cam,ring[i],frame.points[i]);
        swprintf_s(frame.label,sizeof(frame.label)/sizeof(frame.label[0]),L"TERRAIN PREVIEW | X %.2f Y %.2f Z %.2f | R %.0f m | %ls",hit.p.x,hit.p.y,hit.p.z,radius,!projection?L"PROJECTION MISMATCH":bs==AT_OK?L"READ ONLY":L"BRUSH UNAVAILABLE");
-      }else swprintf_s(frame.label,sizeof(frame.label)/sizeof(frame.label[0]),L"TERRAIN PREVIEW | no verified hit | R %.0f m | CTRL ALT T",radius);
-      overlay.show(rect,frame);
+      }else swprintf_s(frame.label,sizeof(frame.label)/sizeof(frame.label[0]),L"TERRAIN PREVIEW | %hs | R %.0f m | CTRL ALT T",status_name(s),radius);
+      present=true;
       if(GetTickCount64()>=nextCursorLog){
         fprintf(f,"CURSOR status=%s brush=%s radius=%.0f cam=%.3f,%.3f,%.3f dir=%.4f,%.4f,%.4f",status_name(s),status_name(bs),radius,cam.pos.x,cam.pos.y,cam.pos.z,cam.forward.x,cam.forward.y,cam.forward.z);
-        if(s==AT_OK)fprintf(f," hit=%.3f,%.3f,%.3f distance=%.3f projected=%d",hit.p.x,hit.p.y,hit.p.z,hit.distance,frame.hit);
-        fputc('\n',f);fflush(f);nextCursorLog=GetTickCount64()+1000;
+        if(s==AT_OK)fprintf(f," hit=%.3f,%.3f,%.3f distance=%.3f projected=%d seam_transition=%d",hit.p.x,hit.p.y,hit.p.z,hit.distance,frame.hit,hit.seamTransition);
+        fprintf(f," query_ms=%.3f finish_ms=%.3f\n",queryMs,finishMs);
+        fprintf(f,"PREVIEW METRICS attempts=%llu changed=%llu seam=%llu seam_hits=%llu no_hit=%llu below=%llu max_query_ms=%.3f max_finish_ms=%.3f\n",(unsigned long long)attempts,(unsigned long long)changed,(unsigned long long)seam,(unsigned long long)seamHits,(unsigned long long)noHit,(unsigned long long)below,maxQueryMs,maxFinishMs);
+        fflush(f);nextCursorLog=GetTickCount64()+1000;
       }
-    }else overlay.hide();
+    }
+    } // release guard before any window manager / compositor calls
+    if(present&&apiStatus.load()==AT_OK)overlay.show(targetWindow,rect,frame,f);
+    else overlay.hide();
    }catch(...){apiStatus.store(AT_NOT_READY);overlay.hide();fprintf(f,"READ ERROR exception; fail closed\n");fflush(f);Sleep(100);}
    fflush(f);Sleep(enabled?65:150);
  }

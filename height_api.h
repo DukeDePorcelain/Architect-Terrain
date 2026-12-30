@@ -14,12 +14,15 @@ extern "C" {
 #endif
 enum ATStatus {
  AT_OK=0, AT_NOT_READY=1, AT_OUTSIDE=2, AT_UNVERIFIED=3, AT_CHANGED=4,
- AT_SEAM=5, AT_NO_HIT=6, AT_UNSUPPORTED=7, AT_BUDGET=8, AT_BAD_ARGUMENT=9
+ AT_SEAM=5, AT_NO_HIT=6, AT_UNSUPPORTED=7, AT_BUDGET=8, AT_BAD_ARGUMENT=9, AT_BELOW_SURFACE=10
 };
 typedef struct ATPoint {double x,y,z,distance;} ATPoint;
 // Out parameters must point to writable caller-owned storage. Untouched on error.
+// BELOW_SURFACE is a fail-closed result for a terrain ray starting below ground.
 // Only valid for the verified Trosky 1m LOD0 grid. No pointer to game memory returned.
 AT_API uint32_t AT_GetHeight(double x,double y,double* out_z);
+// At a verified quantization step the hit is on the ray at the seam,
+// so its z can differ from AT_GetHeight(x,y) by the admitted step.
 AT_API uint32_t AT_GetCursor(ATPoint* out_point);
 AT_API uint32_t AT_GetStatus(void);
 #ifdef __cplusplus

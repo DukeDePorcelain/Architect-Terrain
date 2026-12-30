@@ -16,3 +16,28 @@ PENDING: actual MSVC x64 compilation/link + CTest in GitHub Actions.
 PENDING: in-game current camera comparison, actual screen projection,
 transparent overlay/window behavior, reload and map transition.
 No Windows binary claimed from the Linux environment.
+
+REV.2 LOCAL TESTS
+test_decode and test_height: PASS, g++ -std=c++17 -O2, asserts enabled.
+Full translation unit syntax with mocked Win32 declarations: PASS.
+Actual Windows build, compositor behavior and display visibility: pending.
+No actual Windows toolchain or compositor in this environment.
+
+REV.3 LOCAL TESTS
+PASS: test_decode, test_height g++ -std=c++17 -O2 -DNDEBUG (CHECK macro is
+not disabled by NDEBUG), including below-surface in both directions,
+ray-distance consistency, all-pairs junction rejection.
+PASS: test_height AddressSanitizer + UndefinedBehaviorSanitizer (LSAN off).
+PASS: complete translation unit syntax with mocked Win32 declarations.
+PENDING: actual MSVC build, CTest, window visibility, in-game frame timings,
+save reload and independent player-height comparison. No Windows claim.
+
+REV.4 LOCAL TESTS
+PASS: regression cases for 0.05m and 0.11m verified sector step,
+0.111m rejection, within-sector step rejection, reverse direction,
+Y boundary, diagonal corner and below-surface refusal. The real Batch
+mock accepts a 0.05m edge discrepancy and finishes successfully.
+PASS: g++ C++17 -O2 -DNDEBUG test_decode/test_height.
+PASS: ASan/UBSan test_height (LSAN off).
+PASS: C++ syntax with mock Win32 declarations.
+PENDING: MSVC build and in-game overlay/sector transition validation.
