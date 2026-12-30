@@ -1,0 +1,36 @@
+Alpha 9 Lab — offline verification
+Sources: Alpha8 Rev2 current Library archive, revision 1,
+SHA256 949e448ad180da42a55aa4dfcef094623a45fc4ee5465b8adac50d500f9a3d5e.
+Latest ArchitectTerrain(6).log: 35 verification PASS, 38 PLAYER Z records.
+Original WHGame(4).dll SHA256:
+b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+Identical to WHGame(2).dll. See ABI_CHECK.txt.
+
+PASS g++ C++17 -O2 -Wall -Wextra -Wpedantic, 3/3 tests:
+  test_lab: 2812 accepted local cursor cells, all grid boundaries and
+  reference intersections; 36 samples, material mask preservation,
+  decoded +0.50m, overflow and bad LOD refusal, exact full rollback,
+  injected failures at all 36 apply and all 36 rollback positions,
+  reported failure after write, unknown/third-party content conflict,
+  identity loss at all 73 forward snapshot checks.
+  test_decode: decoder, LOD, stride, requantization, swapped axis,
+  corruption, flat refusal, range exclusion.
+  test_height: triangles, ray, seams, projection, lifetime invalidation.
+PASS ASan/UBSan 3/3 (leak detection disabled: host ptrace prevents LSan).
+PASS g++ syntax-only on lab.cpp with local Win32 declaration shim
+(not a Windows SDK or link test).
+PASS original terrain.dat leaf (31,29), 4225 samples. Reference points
+25, maximum edge/reference delta 0.05000 m; local test at X=2017.408,
+Y=1877.818: Z=74.47030 -> 74.97030, exactly 36 modified words, lower
+20 bits intact. Original terrain.dat not written, fixture not shipped.
+Tools: extract_real_sector.py and check_real_sector.cpp can reproduce
+this on the supplied original terrain.dat.
+Static ABI review: x64 unified calling convention, ATPoint 32 bytes,
+ATXY 16 bytes, uint32_t 4 bytes, reader export version required.
+No direct game-engine function calls, no stable source files changed.
+Only native game-memory write site is WriteProcessMemory in lab.cpp.
+
+NOT RUN: Windows build/link, live game, real write or rollback,
+visual mesh, physical collision, NPC navigation, vegetation.
+Native Windows toolchain unavailable in this environment. GitHub
+Actions builds the ASI and runs CTest before uploading the artifact.

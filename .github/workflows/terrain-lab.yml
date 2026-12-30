@@ -1,0 +1,22 @@
+name: Architect Terrain Lab Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [architect-terrain-alpha9-lab]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S lab -B build-lab -A x64
+      - run: cmake --build build-lab --config Release
+      - run: ctest --test-dir build-lab -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-Lab-1.6.2-Alpha9-Win64
+          path: |
+            build-lab/Release/ArchitectTerrainLab.asi
+            lab/README_ALPHA9_RU.txt
+            lab/ABI_CHECK.txt
+            lab/OFFLINE_TESTS.txt
+          if-no-files-found: error
