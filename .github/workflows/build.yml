@@ -1,0 +1,15 @@
+name: Architect Terrain Windows x64
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -A x64
+      - run: cmake --build build --config Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-1.6.2-Alpha1-Win64
+          path: build/Release/ArchitectTerrain.asi
+          if-no-files-found: error
