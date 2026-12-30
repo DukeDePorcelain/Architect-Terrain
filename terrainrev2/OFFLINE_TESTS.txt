@@ -1,0 +1,16 @@
+Offline environment Linux g++ (no CMake/MSVC/Windows SDK available).
+11/11 portable C++ test binaries built with -std=c++17 -O2 -UNDEBUG -pthread and executed PASS:
+test_brush, test_gate, test_life, test_frame, test_phase, test_lab,
+test_plan, test_trace, test_decode, test_height, test_unload.
+test_unload: 3D AABB, Z offset, strict boundaries, invalid input, clock clamp,
+32-step window and entire 5461-entry pyramid wrap. ASan+UBSan PASS with
+detect_leaks=0 (LeakSanitizer unsupported in this sandbox).
+3/3 portable Python analyzer tests PASS.
+WHGame exact SHA, static anchor uniqueness/exact bytes, RTTI, virtual slot,
+RIP references and branches PASS (STATIC_AUDIT_OUTPUT.txt).
+Full ASI translation unit g++ syntax checked with preexisting Win32 declaration
+shim. This is NOT a Windows compile or ABI execution test.
+CI Windows x64 workflow included: MSVC build, CTest, analyzer scripts,
+import guard, SHA256 and revision marker. Workflow not executed here.
+PowerShell not available in Linux; scripts checked statically only.
+In-game session and overlay untested; no forced rebuild code.

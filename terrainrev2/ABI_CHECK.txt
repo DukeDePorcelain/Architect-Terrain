@@ -1,0 +1,33 @@
+Exact WHGame.dll SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2.
+MS x64 ABI. PE timestamp 699C44D3 image 05B2B000. RVAs, not absolute addresses.
+Existing Alpha10F 3 original slots: renderer slot165 00A62E24 (RCX this,
+EDX/R8D flags,R9 pass); CRenderMesh primary vtable 03A51DE8 slot0 0057F6B4
+(deleting destructor RCX this,EDX flags,RAX original pointer); slot2 00793428
+(Release RCX this, EAX signed count). No dereference after release/destruction.
+NEW slot36 (+120) 00521C00 CRenderMesh::SetBBox: RCX this, RDX min Vec3 const&,
+R8 max Vec3 const&, void return. Exact binary 521C00..521C2C stores six floats
+into this+184..198. Legacy IRenderMesh.h:185 confirms signature.
+Native terrain builder call at 523F0A, return 523F10, passes stack Vec3 refs
+after mesh transfer, return ignored. Only observer; always forward original.
+Renderer slot191 (+5F8) 00792AE4 checked but NOT hooked or invoked directly.
+SetBBox callback only logs native caller 523F10 with target XY AABB or address match.
+Runtime exact signature/slot checks; offline exact SHA-256 + PE RTTI/vtable.
+All four slots changed with local VirtualProtect + atomic CAS, checked protection,
+restored reverse installation order; unloaded code never called (module pinned).
+No forced locks, code detours, thread suspension, world writes, or GPU flush.
+Risk remains with simultaneous third-party vtable/page changes and delayed callbacks.
+
+REV2: same pass pointer R9 at 4E6650; native checked call 4E6695 with RDX=RSI.
+42F1CC checks three bytes +1,+2,+2D for zero. Native scan 509B94 gates on
+global 5495100 -> +3B8 byte and root; scan count 32, level grid cursor at
+491E0EC/0F0/0F4/0F8 in order level,width,Y,X. No new hook.
+509CEB..509D62 reconstructs AABB: minimum at node+12C/130/134, maximum
+X,Y at +138/13C, maximum Z = +140 + +144. RPM two snapshots.
+509D65 consumes pass+18 camera pointer; position +C/+1C/+2C.
+509D9A multiplies distance by pass+8 float. Native 509DA4 timer slot 3 receives
+EDX=0. Global 492B880 CTimer RTTI vtable 3A6C250 slot3 509EB0 reads signed
+64-bit tick count at this+10+8*index and multiplies float by literal 1e-5
+at 4098EA0. Rev2 reads this tick field and checks vtable/pointer twice,
+emulates conversion locally; does not invoke timer virtual function.
+Snapshot values are not an atomic capture of the actual scan. Prior cursor
+advance is only correlation; no direct node visitation or Render Thread fence.

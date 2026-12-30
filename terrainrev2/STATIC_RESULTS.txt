@@ -1,0 +1,37 @@
+ALPHA 11 REV2 audit (WHGame(5).dll and supplied CryEngine Legacy)
+File SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2.
+Logs: ArchitectTerrainCore.log and ArchitectTerrainCore(1).log plus both kcd logs.
+First: sector 31,29, 108.087513s, 1146 frame pairs, max center 496.20 m.
+Second: sector 32,28, 119.959219s, 1217 frame pairs, max center 544.31 m,
+272 frame pairs / 544 records above 512 center distance. Both CANCEL,
+no lost/uncommitted events, all four hooks restored, zero matched target
+base release/deletion, zero owner/mesh changes, zero target BBox calls.
+Second global: 3596 unloadSurface ReleaseZero, 236055 delete,
+344 native terrain SetBBox; these are global events and NOT target evidence.
+kcd logs contain 64 and 74 ARCHT8 P positions respectively, no shared QPC clock.
+Center distance and native effective distance are DIFFERENT; a 544m center
+distance does not establish passing native threshold. Neither old log proves
+scanner visitation or exact pass zoom, box distance, or age.
+
+Legacy terrain.cpp:161–200, terrain_node.cpp:557–572 match native algorithm.
+Exact native chain: 4E6650 sets R9=RSI for renderer callback; 4E6680 checks
+the same pass, 4E6695 calls 509B94 with RDX=RSI; 509C97 calls 509CD0.
+General pass predicate 42F1CC checks +1,+2,+2D == 0.
+Scanner 509BA8 gates on global engine ptr 5495100 -> +3B8 != 0 and root.
+509BD8 iterates 32 positions in level-indexed grid; cursor is advanced before
+looking up each node, level wraps after root level. Null node skipped.
+509D65 reads pass+18 camera; 509D8B calls distance helper 509EC8;
+509D9A multiplies by +8 zoom. Actual threshold is strictly >512.
+509DA4 timer call EDX=0; CTimer vtable slot3 returns float(ticks)*1e-5,
+EDX=0 accesses +10. 509DA7..509DC3 clamp lastUsed to now and require
+lastUsed < now-16. Then clears detail refs (509E87) and owner/base
+mesh via 3C8B2C (owner+830); destroys owner via 129D5B4.
+Native creation via 5215A2 -> 523BEC, mesh transfer 523EE1 -> 521BB4,
+then 523F10 SetBBox return marker. Job ownership and GPU fence still unknown.
+
+Rev2 adds no hook. 4 existing verified vtable pointer substitutions, restore
+on stop. Field reads use RPM and checks; engine values captured before native
+scanner considers node, never exact at the branch. Cursor traversal is inferred
+from two boundaries; no proof of actual node call or no intervening scans.
+Age may change at timer tick boundary, distance may change in next native call.
+No direct rebuild, no writes to heights, collision, original files.

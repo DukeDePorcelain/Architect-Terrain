@@ -1,0 +1,36 @@
+name: Architect Terrain Alpha 11 Rev2 Terrain Core Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [architect-terrain-alpha11-rev2]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S terrainrev2 -B build-terrainrev2 -A x64
+      - run: cmake --build build-terrainrev2 --config Release
+      - run: ctest --test-dir build-terrainrev2 -C Release --output-on-failure
+      - run: python terrainrev2/test_analyzer.py
+      - run: python terrainrev2/test_core_analyzer.py
+      - run: python terrainrev2/audit_imports.py build-terrainrev2/Release/ArchitectTerrainFrameProbe.asi
+      - name: Hash ASI
+        shell: pwsh
+        run: (Get-FileHash build-terrainrev2/Release/ArchitectTerrainFrameProbe.asi).Hash | Set-Content -Encoding ascii build-terrainrev2/Release/ASI_SHA256.txt
+      - run: python terrainrev2/test_rev2_analyzer.py
+      - shell: pwsh
+        run: '"Architect Terrain Alpha 11 Rev2" | Set-Content -Encoding ascii build-terrainrev2/Release/BUILD_REVISION.txt'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-1.6.2-Alpha11-Rev2-Win64
+          path: |
+            build-terrainrev2/Release/ArchitectTerrainFrameProbe.asi
+            build-terrainrev2/Release/ASI_SHA256.txt
+            build-terrainrev2/Release/BUILD_REVISION.txt
+            terrainrev2/README_ALPHA11_REV2_RU.txt
+            terrainrev2/ABI_CHECK.txt
+            terrainrev2/STATIC_RESULTS.txt
+            terrainrev2/STATIC_AUDIT_OUTPUT.txt
+            terrainrev2/OFFLINE_TESTS.txt
+            terrainrev2/ArchitectTerrainCore.ini.example
+          if-no-files-found: error
