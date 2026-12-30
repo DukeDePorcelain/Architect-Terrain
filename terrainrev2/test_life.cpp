@@ -7,7 +7,7 @@ int main(){
  static_assert(!life::write_allowed());
  assert(life::deferred(0x57f5ec)&&!life::deferred(0x57f5eb));
  assert(life::known_thread(5,5)&&!life::known_thread(5,0)&&!life::known_thread(0,0));
- life::Buffer<4096> b;life::Event e{};
+ static life::Buffer<4096> b;life::Event e{};
  assert(!b.get(0,e));
  std::array<std::thread,4> t;
  for(unsigned i=0;i<4;i++)t[i]=std::thread([&,i]{for(unsigned j=0;j<1024;j++){
