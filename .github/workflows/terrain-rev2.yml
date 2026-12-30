@@ -1,4 +1,4 @@
-name: Architect Terrain Alpha 11 Rev2 Terrain Core Windows x64
+name: Architect Terrain Alpha 11 Rev3 Terrain Core Windows x64
 on:
   workflow_dispatch:
   push:
@@ -19,10 +19,10 @@ jobs:
         run: (Get-FileHash build-terrainrev2/Release/ArchitectTerrainFrameProbe.asi).Hash | Set-Content -Encoding ascii build-terrainrev2/Release/ASI_SHA256.txt
       - run: python terrainrev2/test_rev2_analyzer.py
       - shell: pwsh
-        run: '"Architect Terrain Alpha 11 Rev2" | Set-Content -Encoding ascii build-terrainrev2/Release/BUILD_REVISION.txt'
+        run: '"Architect Terrain Alpha 11 Rev3" | Set-Content -Encoding ascii build-terrainrev2/Release/BUILD_REVISION.txt'
       - uses: actions/upload-artifact@v4
         with:
-          name: Architect-Terrain-1.6.2-Alpha11-Rev2-Win64
+          name: Architect-Terrain-1.6.2-Alpha11-Rev3-Win64
           path: |
             build-terrainrev2/Release/ArchitectTerrainFrameProbe.asi
             build-terrainrev2/Release/ASI_SHA256.txt

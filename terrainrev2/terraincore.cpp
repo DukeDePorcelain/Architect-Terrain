@@ -422,7 +422,7 @@ static DWORD WINAPI run(void*){
    previewConfig=config_double(config,L"Radius",L"3",1,30,previewRadius)&&config_double(config,L"Strength",L"0.5",.0001,2,previewStrength);
  }
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain Alpha 11 Rev2 | targeted mesh lifetime diagnostic vtable callbacks | no world writes | reset disabled\n");fflush(f);
+ fprintf(f,"Architect Terrain Alpha 11 Rev3 | targeted mesh lifetime diagnostic vtable callbacks | no world writes | reset disabled\n");fflush(f);
  for(int i=0;i<120&&!base;i++){base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!base)Sleep(1000);}
  if(!base||!verify_build(f,base)||!mesh_check(f,base)||!plan_check(f,base)||!phase_check(f,base)||!frame_check(f,base)||!life_check(f,base)||!core_check(f,base)){
   fprintf(f,"STOP unsupported or already hooked build\n");fclose(f);return 0;}
@@ -447,6 +447,7 @@ static DWORD WINAPI run(void*){
  Hook d{base+life::MeshVT,base+life::DeleteFn,reinterpret_cast<uintptr_t>(&on_delete)};
  Hook bb{base+life::MeshVT+0x120,base+0x521c00,reinterpret_cast<uintptr_t>(&on_bbox)};
  Hook r{base+frame::RenderSlot,base+frame::RenderFn,reinterpret_cast<uintptr_t>(&on_render)};
+ HWND gameWindow=GetForegroundWindow();
  bool targeted=choose_target();fprintf(f,"TARGET camera sector valid=%d sx=%d sy=%d (fixed for session)\n",int(targeted),targetX,targetY);
  if(!targeted){fprintf(f,"STOP no target camera sector; restart in world\n");fclose(f);return 0;}
  life::Event initial{};target_snapshot(initial);
@@ -457,17 +458,24 @@ static DWORD WINAPI run(void*){
   fprintf(f,"RECORD begin engineMain=%u observer=%lu terrain=%p dispatcher=%p\n",seed.tid,(unsigned long)GetCurrentThreadId(),(void*)seed.terrain,(void*)seed.dispatcher);fflush(f);
   active.store(true,std::memory_order_release);
   auto t=GetTickCount64();const char*why="TIMEOUT";
-  StatusWindow hud;bool hudOk=hud.init(self);fprintf(f,"HUD %s\n",hudOk?"CREATED":"FAILED (log only)");fflush(f);
-  uint64_t nextHud=0,nextLive=0;
+  StatusWindow hud;bool hudOk=false; // Rev3: deliberately headless, isolate overlay/focus interaction.
+  fprintf(f,"REV3 HEADLESS gameWindow=%p\n",(void*)gameWindow);
+  MessageBeep(MB_OK);fprintf(f,"HUD %s\n",hudOk?"CREATED":"DISABLED (Rev3 headless)");fflush(f);
+  uint64_t nextHud=0,nextLive=0,focusLostAt=0; bool lost=false;
   while(GetTickCount64()-t<600000){
-   if(chord('L')){why="CANCEL";break;}
-   if(!focus()){why="FOCUS_LOST";break;}
+   if(focus()&&chord('L')){why="CANCEL";break;}
+   if(!focus()){
+    auto now=GetTickCount64();
+    if(!lost){lost=true;focusLostAt=now;DWORD pid=0;HWND fg=GetForegroundWindow();if(fg)GetWindowThreadProcessId(fg,&pid);fprintf(f,"FOCUS LOST foreground=%p pid=%lu\n",(void*)fg,(unsigned long)pid);fflush(f);}
+    if(now-focusLostAt>=15000){why="FOCUS_LOST_15S";break;}
+   }else if(lost){fprintf(f,"FOCUS RESTORED afterMs=%llu\n",(unsigned long long)(GetTickCount64()-focusLostAt));fflush(f);lost=false;}
+
    World w{};if(!world(w)||!same_world(seed,w)){why="WORLD_CHANGED";break;}
    if(events.next.load(std::memory_order_relaxed)>=events.slots.size()){why="BUFFER_FULL";break;}
    if(baseAddresses.overflow()||detailAddresses.overflow()){why="HISTORY_FULL";break;}
    auto ms=GetTickCount64();if(ms>=nextHud){
     HudState snapshot{};{std::lock_guard<std::mutex> g(hudMutex);snapshot=hudState;}
-    snapshot.x=targetX;snapshot.y=targetY;if(hudOk)hud.update(snapshot,ms-t,GetForegroundWindow());nextHud=ms+250;
+    snapshot.x=targetX;snapshot.y=targetY;if(hudOk)hud.update(snapshot,ms-t,gameWindow);nextHud=ms+250;
     if(ms>=nextLive){const auto&v=snapshot.info;
      fprintf(f,"LIVE elapsedMs=%llu fresh=%d raw=%.3f zoom=%.6f effective=%.3f age=%d reason=%s windows=%llu advances=%llu\n",
        (unsigned long long)(ms-t),int(snapshot.time&&ms>=snapshot.time&&ms-snapshot.time<=1500),v.rawDist,v.zoom,v.scaled,v.age,unload::label(v.why),
@@ -477,7 +485,7 @@ static DWORD WINAPI run(void*){
    }
    Sleep(50);
   }
-  active.store(false,std::memory_order_release);fprintf(f,"RECORD END %s\n",why);
+  active.store(false,std::memory_order_release);MessageBeep(MB_ICONASTERISK);fprintf(f,"RECORD END %s\n",why);
  }else fprintf(f,"REFUSE hook install incomplete\n");
  bool bx=restore(bb,f),aa=restore(a,f),dd=restore(d,f),rr=restore(r,f);
  fprintf(f,"RESTORE release=%s delete=%s frame=%s bbox=%s; module pinned until process exit\n",aa?"PASS":"FAIL",dd?"PASS":"FAIL",rr?"PASS":"FAIL",bx?"PASS":"FAIL");
