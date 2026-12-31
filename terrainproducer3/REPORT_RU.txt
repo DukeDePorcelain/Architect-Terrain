@@ -1,0 +1,89 @@
+ALPHA12 REV3 — технический отчёт
+
+1. Анализ реального старого лога
+SHA256 обоих ProducerTrace.log: f88ca6540d274375ea099e8ed5cabf37470dab8d55100db756e879145b75234b
+trace.cdb: b1330cc240f4d71b2ace6feac55a775021090a41cd98d1e239e840503fdf5bf2
+Оба лога идентичны; 167336 байт. Старый анализатор разбирал по строкам,
+а CDB слил события в одну строку. Исправлен разбор фактических маркеров.
+572 полных FRAME, 572 general pass, 572 валидных снимка очередей.
+Все очереди пусты. Одна полная серия ASSIGNED/ASYNC1/PUBLISHED
+(seq 0x6d/0x6e/0x6f), поток 0x1f1c = main, draw caller 0x794fe7.
+Границы node XY: (1792,2432)–(1920,2560), 128x128, не 64м лист.
+Лог обрывается на 'AT12 FRAME seq='; штатного END CAP нет.
+Это неполный эксперимент, а не доказательство безопасности.
+Пользователь не запускал игру явно; CDB журнал содержит исполнение
+WHGame, но факт загрузки сохранения и причина зависания не доказаны.
+trace.cdb: четыре execute hardware BP, 124 проверки байтов совпали
+с DLL. Старая остановка каждого кадра и печать могла сильно замедлять
+игру; точная причина зависания не установлена.
+
+2. Источники и изоляция
+Изучены Lab Stream (APPLIED, LOCKED и отдельная телеметрия высоты),
+полный Alpha11 Rev3 в Stage3A, патч Rev3 (headless и vtable CAS),
+предыдущий Offline Audit и CryEngine Legacy IJobManager.
+В Lab Stream пользователь видел визуальный бугор после 1–1.5 км,
+но контролируемый тест мгновенного визуального обновления не пройден.
+В его логе есть ожидаемые/фактические высоты 77.4250 и исходная 76.9250,
+PLAYER_UNAVAILABLE; это не подтверждает расстояние по телеметрии.
+Ни один исходник или бинарник стабильных модулей не изменён.
+Новая папка terrainproducer3 и один отдельный workflow.
+DLL не включена в ZIP.
+
+3. ABI и точки наблюдения (RVA, ASLR base учитывается)
+SHA256 WHGame.dll: b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+AMD64, timestamp 699C44D3, SizeOfImage 05B2B000.
+CJobManager@JobManager RTTI COL 4183F58, VT 3DBD2C0.
+Slot 2 -> 3D766C: Microsoft x64 RCX=this, RDX=descriptor;
+реализация не принимает исходные R8/R9 как аргументы, выход void.
+Публичный legacy заголовок имеет другой ABI, потому offsets не копируются.
+Два async call-site 9F2ED7 / 9F2F2B, return 9F2EDA / 9F2F2E.
+RDX-дескриптор: +0 temp / temp+8, +8 wrapper 9F301C / 9F3088,
++10 helper table 3A68F58 / 3A68F30, +18 capture address,
++28 node pointer. Сверяем capture с descriptor+28, node VT 3B023A0,
+[node+A0] == temp и копию node на стеке AddJob. AddJob prologue:
+7 pushes + 0x180; intercept return slot H = AddJob entry RSP-0x1C0.
+[H+1C0] parent = 9F2A8C (QueueJob) / 9F2BE2 (SyncAllJobs).
+[H+30] copied node. [H+1A8] saved RDI from QueueJob (its dispatcher),
+[H+1D8] saved RBX from SyncAllJobs (its dispatcher). Check against
+current world. [H+1F0] QueueJob caller (if readable): 794FE7 draw,
+3556A3E node virtual. Read only on matched original call sites.
+RDX calls at other sites are forwarded unchanged through same ABI.
+CTerrainNode box +12C copied only on active call; no retained dereference.
+
+CD3D9Renderer primary VT 3DFB0F8 slot165 -> A62E24.
+RCX=this, EDX/R8D native frame parameters, R9 pass pointer. Return RVA
+4E6669 occurs after native SyncAllJobs(false) and renderer callback.
+Read queue headers dispatcher+10/+28 twice; running node values only if
+<=16, repeat copy and headers. No locks, no pointer element deref.
+This is a non-atomic observation, even matching copies are not ownership.
+
+CRenderMesh primary VT 3A51DE8 slot36 -> 521C00 (void this,min*,max*).
+Filtered return RVA 523F10; normal finalize 9F2C51 -> 5214B4 ->
+5215A2 -> 523BEC -> 523F0A (virtual SetBBox) after native mesh transfer.
+Queue counters +10 of job states checked at 9F2C39/9F2C47.
+NATIVE_BBOX means engine reaches this point, not verified vertex data,
+not necessarily same node identity; no direct publication hook.
+
+4. Safety limitations
+No forced calls or terrain writes. The ONLY writes in WHGame memory
+are 3 aligned pointer CAS operations in verified read-only .rdata
+and their reversal; VirtualProtect briefly changes the page protection.
+Hooked job-manager slot is global; other jobs take fast forward path.
+The global hook itself and observation may perturb timing or conflict
+with other plugins. No hard realtime guarantee or guaranteed shutdown
+on freeze. No mechanical proof that Windows ASI will work in-game.
+No debugger APIs, instruction patches, detours, suspension or job waits.
+No synchronous-path coverage, no direct publication observation,
+and no independently proven worker completion or GPU ref lifecycle.
+Interlocked restoration refuses to overwrite a different pointer.
+Rebuild gate compile-time false, no reset invocation or write path.
+
+5. Tests
+PE hash + 5 RTTI targets + 27 anchor ranges + CDB 124 bytes verified.
+Portable C++ tests cover queue bounds, invalid coordinates, duration,
+caller filtering, immutability and 8-thread contention on bounded buffer.
+ASan/UBSan with leak detector off due ptrace environment restriction PASS.
+5 Python tests passed: collapsed CDB log, incomplete capture, complete
+capture, bounded ASI report, cross-thread overlap and fail-closed.
+Windows compilation, PowerShell on real Windows, GitHub Actions and
+gameplay have not run here. A green build is required before installation.

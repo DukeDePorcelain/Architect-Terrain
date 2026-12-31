@@ -1,0 +1,40 @@
+name: Architect Alpha12 Rev3 Producer
+on:
+  workflow_dispatch:
+  push:
+    branches: [architect-terrain-alpha12-rev3-producer]
+    paths:
+      - 'terrainproducer3/**'
+      - '.github/workflows/terrain-producer-rev3.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Configure MSVC x64
+        run: cmake -S terrainproducer3 -B build-producer3 -A x64
+      - name: Build ASI and tests
+        run: cmake --build build-producer3 --config Release --parallel
+      - name: Tests
+        run: ctest --test-dir build-producer3 -C Release --output-on-failure
+      - name: Audit import table and prepare artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asi = 'build-producer3/Release/ArchitectTerrainProducerRev3.asi'
+          python terrainproducer3/audit_imports.py $asi
+          if ($LASTEXITCODE -ne 0) { throw 'Import audit failed' }
+          New-Item -ItemType Directory artifact | Out-Null
+          Copy-Item $asi artifact
+          (Get-FileHash $asi -Algorithm SHA256).Hash | Set-Content artifact/SHA256.txt -Encoding ascii
+          Copy-Item terrainproducer3/README_RU.txt artifact
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-Alpha12-Rev3-Win64
+          path: artifact/
+          if-no-files-found: error

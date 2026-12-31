@@ -1,0 +1,32 @@
+{
+  "quality": "INCOMPLETE",
+  "result": "INVALID_OR_TRUNCATED_TRACE",
+  "rebuild": "BLOCKED",
+  "counts": {
+    "FRAME": 572,
+    "ASSIGNED": 1,
+    "ASYNC1": 1,
+    "PUBLISHED": 1
+  },
+  "valid_main_frames": 572,
+  "general_frames": 572,
+  "valid_queue_frames": 572,
+  "completed": 1,
+  "completed_async": 1,
+  "completed_non_main": 0,
+  "orphan_events": 0,
+  "unfinished": 0,
+  "producer_threads": {
+    "1f1c/main": 1
+  },
+  "callers": {
+    "draw": 1
+  },
+  "overlap_count": 0,
+  "general_async_overlap_count": 0,
+  "empty_queue_overlap_count": 0,
+  "overlap_examples": [],
+  "errors": [
+    "malformed FRAME"
+  ]
+}

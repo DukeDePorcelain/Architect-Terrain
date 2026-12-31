@@ -1,0 +1,35 @@
+PASS SHA256 + PE build
+PASS RTTI .?AVCJobManager@JobManager@@ 0x3dbd2c0 2 0x3d766c
+PASS RTTI .?AVCD3D9Renderer@@ 0x3dfb0f8 165 0xa62e24
+PASS RTTI .?AVCRenderMesh@@ 0x3a51de8 36 0x521c00
+PASS RTTI .?AVCTerrain@@ 0x4031b50 19 0xc75958
+PASS RTTI .?AUCTerrainNode@@ 0x3b023a0 3 0x35567dc
+PASS anchor AddJob_prologue 0x9f2d1c 64
+PASS anchor AddJob_capture_node 0x9f2e71 12
+PASS anchor dispatch_one 0x9f2eaf 43
+PASS anchor dispatch_two 0x9f2eda 84
+PASS anchor publish 0x9f2f2e 39
+PASS anchor direct_alternative 0x9f2f55 18
+PASS anchor descriptor_one 0x9f2fe1 32
+PASS anchor QueueJob_frame 0x9f2a50 40
+PASS anchor QueueJob_call 0x9f2a81 13
+PASS anchor draw_caller 0x794fe2 5
+PASS anchor virtual_caller 0x3556a39 5
+PASS anchor sync_prologue 0x9f2b6c 44
+PASS anchor sync_caller 0x9f2bdd 9
+PASS anchor sync_completion 0x9f2c27 48
+PASS anchor sync_finish 0x9f2c51 40
+PASS anchor JobManager_entry 0x3d766c 37
+PASS anchor JobManager_args 0x3d76e4 60
+PASS anchor JobManager_exit 0x3d77f5 57
+PASS anchor frame_sync 0x4e660e 17
+PASS anchor frame_call 0x4e6649 32
+PASS anchor frame_callee 0xa62e24 42
+PASS anchor bbox_site 0x523efb 24
+PASS anchor bbox_impl 0x521c00 47
+PASS anchor finalize_call 0x52158f 24
+PASS anchor main_tid 0x7a6c5d 16
+PASS anchor system_state 0x8672d0 12
+PASS anchor reset_thunk 0xc75958 22
+PASS CDB four sites and 124 literal byte checks
+STATIC PASS; does not establish runtime safety; rebuild BLOCKED
