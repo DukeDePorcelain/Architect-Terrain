@@ -1,9 +1,9 @@
-#include "test_fixture.hpp"
+﻿#include "test_fixture.hpp"
 #include "profile_io.hpp"
 #include <chrono>
 #include <limits>
 using namespace persistence;
-constexpr int SX=31,SY=29,K=SX*64+SY,CX=SX*64+32,CY=SY*64+32,BX=SX*64+64,BY=SY*64+64;
+constexpr int SX=31,SY=29,K=SX*64+SY,CX=SX*64+32,SectorY=SY*64+32,BX=SX*64+64,BY=SY*64+64;
 static void four(Mock&m,Editor&e){for(int k:{K,K+64,K+1,K+65}){View v;CHECK(e.load(m,k,v));}}
 static void guard(Editor&e,Profile&p){e.set_edit_guard([&](int key,const View&v){return p.verify(key,v,e,true);});}
 static Result apply(Mock&m,Editor&e,Profile&p,int x,int y,int r,Tool tool){
@@ -26,7 +26,7 @@ int main(){
  Profile p;p.name="village";Mock a;Editor first;four(a,first);guard(first,p);
  auto original=a.dump();
  apply(a,first,p,BX,BY,5,{Mode::Raise,.75,{},{}});
- apply(a,first,p,CX,CY,6,{Mode::Lower,.5,{},{}});
+ apply(a,first,p,CX,SectorY,6,{Mode::Lower,.5,{},{}});
  apply(a,first,p,BX+5,BY+3,4,{Mode::Flatten,.5,a.h(K+65,BX+5,BY+3)+.5,{}});
  auto edited=a.dump();CHECK(p.count()>100&&p.sectors.size()==4&&p.valid());
  const auto bytes=encode(p);Profile decoded;CHECK(decode(bytes,"village",decoded)&&encode(decoded)==bytes);
@@ -87,7 +87,7 @@ int main(){
  // Reload a sector after a live edit. Persistent guard refuses new edits,
  // clears stale history as a unit, then replay restores the saved version.
  b.world.erase(K);b.sector(K);auto n=b.puts;
- CHECK(second.stroke(b,CX,CY,3,.25).status!=Status::Ok&&b.puts==n);
+ CHECK(second.stroke(b,CX,SectorY,3,.25).status!=Status::Ok&&b.puts==n);
  CHECK(restore_all(b,second,p)>0);
  CHECK(same_as(b,resetState));
  // Real filesystem transactions + isolated named profiles.
@@ -127,3 +127,4 @@ int main(){
  fs::remove_all(temp);
  std::puts("PASS Alpha16: exact persistent replay, idempotence, seam/halo, reset/undo/redo, streaming, profile codec, corruption, real atomic filesystem/backup/lock, profile isolation");
 }
+
