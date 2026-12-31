@@ -1,0 +1,20 @@
+{
+  "rebuild": "BLOCKED",
+  "quality": "BOUNDED_SESSION",
+  "end": "TIMEOUT",
+  "restored": true,
+  "events": 500,
+  "types": {
+    "FRAME_SAMPLE": 120,
+    "SUBMIT_ENTER": 152,
+    "SUBMIT_RETURN": 152,
+    "NATIVE_BBOX": 76
+  },
+  "paired_submissions": 152,
+  "unpaired_records": 0,
+  "nonmain_enter": 0,
+  "general_queue_samples": 120,
+  "observed_nonmain_submit_interval_overlaps": [],
+  "interpretation": "NO_POSITIVE_OVERLAP_NOT_PROOF",
+  "errors": []
+}

@@ -1,0 +1,21 @@
+test_collapsed (test_analysis.Tests.test_collapsed) ... ok
+test_empty (test_analysis.Tests.test_empty) ... ok
+test_finished (test_analysis.Tests.test_finished) ... ok
+test_no_equal_timestamp_overlap (test_analysis.Tests.test_no_equal_timestamp_overlap) ... ok
+test_overlap (test_analysis.Tests.test_overlap) ... ok
+test_empty (test_lifecycle.Tests.test_empty) ... ok
+test_late (test_lifecycle.Tests.test_late) ... ok
+test_missing (test_lifecycle.Tests.test_missing) ... ok
+test_native_chain (test_lifecycle.Tests.test_native_chain) ... ok
+test_restore (test_lifecycle.Tests.test_restore) ... ok
+test_reuse (test_lifecycle.Tests.test_reuse) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 0.005s
+
+OK
+probe tests PASS; capacity bytes=704520
+probe tests PASS; capacity bytes=704520
+ASan/UBSan run: ASAN_OPTIONS=detect_leaks=0 (LSan unsupported under ptrace).
+Static PE check: 59 PASS, STATIC PASS.
+CMake unavailable locally; C++ compiled directly with g++. MSVC/CTest and in-game validation pending.

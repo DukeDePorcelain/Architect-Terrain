@@ -1,0 +1,37 @@
+Architect Alpha12 Rev4 — Lifecycle Observer — KCD2 1.5.3
+СТАТИЧЕСКИЙ АУДИТ И ГРАНИЦЫ ДОКАЗАТЕЛЬСТВ
+
+Исходники: Alpha12 Rev3 Producer (пользовательский архив), Alpha11 Rev2 + Rev3 patch и накопительный Stage3A (унаследованные frame/life/phase anchors Alpha10F), Alpha9 Lab Stream, CryEngine Legacy, WHGame(4).dll, полный ProducerRev3.log. Отдельный оригинальный ZIP Alpha10F не обнаружен; использованы сохранённые в Alpha11/Stage3A части, а не утверждение о полной идентичности отдельному архиву.
+WHGame SHA256: b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2.
+Версия ограничена этим бинарником. В адресах ниже RVA, не абсолютные адреса.
+Rev3 лог: 500 событий, 152 пары submit/return, 76 BBox, 120 общих кадров, не-main submit = 0. Все три restore PASS. Финальные записи после restore в тексте — отложенный drain. Это не worker completion и не доказательство синхронизации.
+
+Точки из рекомендации:
+- JobManager_exit 0x3D77F5: внутренний участок исходного submit, не завершение worker и не самостоятельный virtual ABI. Не перехватывается.
+- sync_completion 0x9F2C27: обход running; 0x9F2C39/0x9F2C44 читают low32 из state+0x10, проверки нуля. Не точка входа для хука.
+- sync_finish 0x9F2C51: прямой call 0x5214B4. После возврата 0x9F2C56 движок освобождает temp, очищает node+A0, убирает элемент из running. Оба счётчика ноль ДО finalize, а не после удаления меша. Это существенное отличие от исходной гипотезы.
+- finalize_call 0x52158F: внутренний участок finalize, 0x5215A2 прямой call 0x523BEC. Указателя на эти внутренние адреса в .rdata не найдено; не патчим код.
+- 0x9F301C и 0x9F3088: обёртки jobs индексов и вершин. Первый путь вызывает 0x9F3054 -> 0x485910; второй -> 0x9F3090 -> 0x486960. Legacy подтверждает порядок BuildIndices/BuildVertices. Нет доказанной безопасной virtual точки их начала/конца; не перехватываем внутренние инструкции и не подменяем job descriptor.
+
+Новые три виртуальные точки:
+1. CJobManager slot 3, 0x1DDB720; bool(this, descriptor*, bool) по RCX,RDX,R8B и AL. Native wait/check, не worker callback. Finalize вызывает с temp и temp+8, возвраты 0x5214F2 и 0x52150D. Внутренний helper 0x3D8FB8, state+0x828 очищается. Проверяется вложенный возврат 0x9F2C56, сохранённый R13/R14/RBX, node vtable и temp. Счётчики читаются только пока штатный finalize на стеке. WAIT_RETURN фиксирует native результат, не исполняющий worker thread.
+2. CRenderMesh slot 2, 0x793428, int32(this). Atomic decrement +0x80; ноль ставит флаг и перемещает запись в deferred cleanup list. Это не вызов деструктора. Smart move 0x521BB4 сначала вызывает Release (return 0x521BF2), затем пишет новый указатель в owner и обнуляет source. Для целевого пути дополнительно проверен return 0x523EE6 и стек build/finalize. Старый owner подтверждается прямо перед Release; после Release память старого объекта не читается.
+3. CRenderMesh slot 0, 0x57F6B4, void*(this,uint32 flags) — scalar deleting destructor. Native вызов destructor body 0x57FEEC; flag bit 1 выбирает освобождение storage, bit 4 меняет путь освобождения. Deferred cleanup call 0x57F5EA, return 0x57F5EC, flags=1. Перехват only для отслеживаемых адресов. После вызова никакого dereference. Это наблюдение CPU-деструктора, не доказательство окончания GPU команд.
+
+Публикация нового CPU меша:
+- 0x523BEC берет [node+E0]+830. Эта конкретная owner ячейка записывается smart move. Native BBox 0x521C00 (slot36, return 0x523F10) получает уже помещённый туда mesh. Rev4 валидирует оба native frame return (0x5215A7, 0x9F2C56), сохранённые node,temp,dispatcher; проверяет owner==this до и после BBox.
+- Это CPU ownership, НЕ запись/проверка координат вершин, НЕ GPU fence, НЕ доказательство видимого обновления. Mesh bbox не заменяет проверку вершин.
+- Main thread берётся из подтверждённого глобального поля. Render thread snapshot по setter 0x19DCFB8 (global 0x547BAD0 -> +F8 -> +F0), повторное чтение; 0 означает неизвестно. Для всех событий записан реальный tid. Не угадано имя потока по номеру.
+
+Стек (MSVC x64):
+Wait entry return-slot H: finalize entry return H+C0; saved RBX H+B8, R13 H+90, R14 H+88.
+BBox entry H: build entry return H+130, saved RDI H+118; outer finalize return H+1F0, saved RBX H+1E8, R13 H+1C0, R14 H+1B8.
+Release from smart move: H+30 is its caller return 0x523EE6 and serves as build virtual-call-equivalent stack anchor. Other callers are not assigned a sector.
+All stack reads conditional and exact RVA checks. Runtime stack shapes not yet independently observed in Rev4.
+No CDB, no direct invocation of unknown engine functions. Only forwards original virtual invocations, once, preserving arguments and return. Writes only for CAS replacement/restoration of six verified vtable slots; no write to terrain, mesh, gameplay or save memory. Hooks are process-wide slot substitutions (not fully read-only in a literal sense). All callbacks remain pinned until process exit, no unhooked trampoline/heap data freed. Conflict: no overwrite. Stop event timestamp and individual pointer/protection readback after restore. A foreign mod or engine caller may have already fetched a slot pointer, so PASS readback is not proof every caller has left; pinned ASI remains. Timing perturbation and crash cannot be excluded.
+
+Limits: 60 s or 2048 events (704520 B event buffer, plus 1024 address filter and small state). No I/O in callbacks. Background thread drains every 2 s, and checks session/time/focus/world identity; not polling as primary evidence. Bounded rejection and registry overflow are recorded. Queue snapshots are double-read, not proof of atomic global state. No thread suspension, jobs scheduling, debug registers. No rearm until restart.
+Offline correlation: generation established from paired stage1/stage2 submit (node,temp,dispatcher,XY), joins native wait pairs and CPU owner only with matching context; old release associates prior known owner generation where possible. Exact address from old Release or new owner stored only as an integer, no dereference later. Destructor pair linked only when a unique observed zero-release precedes deferred destruction, one known transfer sequence, no observed reuse/overlap. Address identity is not allocation identity; unseen direct calls, reuse, dropped events, and unobserved lifetime remain possible. No conclusions from empty observations. Queue order and thread IDs are raw observations, do not imply exclusive safe phase.
+Forced rebuild remains hard-blocked (compile-time false, no native call path). Missing runtime evidence: worker execution and publication on render/GPU side, lifetime guarantees for renderer references, proof against concurrent registration/start, safe local invalidation and rollback, actual changes to visual vertices. User should not modify terrain during this capture.
+
+Tests: 59 PE/RTTI/anchor checks passed on the actual DLL; all 11 Python cases passed, C++ probe tests passed optimized and ASan/UBSan with leak detector off (environment disallows LSan under ptrace). CMake/CTest and MSVC Windows compile and ABI in live game NOT executed locally; CI configured to compile and run tests on Windows, audit imports, output separate Win64 artifact. No published or compiled binary in this SOURCE archive. No game files or stable module modified here.
