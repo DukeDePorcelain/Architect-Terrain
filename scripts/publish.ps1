@@ -1,7 +1,7 @@
-# Publishes this source tree to branch architect-terrain-alpha15. main is not touched.
+# Publishes this source tree to branch architect-terrain-alpha16. main is not touched.
 param(
   [string]$Repo = 'C:\Users\User\OneDrive\Desktop\Architect-Terrain',
-  [string]$Branch = 'architect-terrain-alpha15'
+  [string]$Branch = 'architect-terrain-alpha16'
 )
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
@@ -14,11 +14,11 @@ if ($LASTEXITCODE -eq 0) { Git switch $Branch }
 else {
   & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/$Branch"
   if ($LASTEXITCODE -eq 0) { Git switch --track "origin/$Branch" } else {
-    & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/architect-terrain-alpha14-rev4"
-    if ($LASTEXITCODE -eq 0) { Git switch -c $Branch origin/architect-terrain-alpha14-rev4 } else { Git switch -c $Branch origin/main }
+    & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/architect-terrain-alpha15"
+    if ($LASTEXITCODE -eq 0) { Git switch -c $Branch origin/architect-terrain-alpha15 } else { Git switch -c $Branch origin/main }
   }
 }
-$items = 'alpha15','labstream','scripts','.github\workflows\alpha15.yml','README_ALPHA15_RU.txt','BASELINE_REV4_RU.txt','BASELINE_REV4_SHA256.txt'
+$items = 'alpha16','labstream','scripts','.github\workflows\alpha16.yml','README_ALPHA16_RU.txt','BASELINE_REV4_RU.txt','BASELINE_REV4_SHA256.txt','BASELINE_ALPHA15_RU.txt','BASELINE_ALPHA15_SHA256.txt'
 foreach ($item in $items) {
   $from = Join-Path $source $item
   $to = Join-Path $Repo $item
@@ -30,6 +30,6 @@ foreach ($item in $items) {
 }
 Git add -- @items
 & git.exe -C $Repo diff --cached --quiet
-if ($LASTEXITCODE -ne 0) { Git commit -m 'Architect Terrain Alpha15: flatten smooth slope and level picker on Rev4 base' }
+if ($LASTEXITCODE -ne 0) { Git commit -m 'Architect Terrain Alpha16: persistent terrain profiles and reset brush on Alpha15 base' }
 Git push -u origin $Branch
 Write-Host "Pushed. Actions: https://github.com/DukeDePorcelain/Architect-Terrain/actions"

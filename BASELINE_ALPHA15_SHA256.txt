@@ -1,0 +1,3 @@
+0289e206bbec4ca4c7d098c4da4f0feda70222ef943466b16e0a8b92e6d00c8e  Architect_Alpha15_Source.zip
+0ccd58df1ecff6e77fdaa6e846ec5cdbf21db727e258e859a6d5334fae35f521  ArchitectTerrainAlpha15.log
+b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2  WHGame(7).dll
