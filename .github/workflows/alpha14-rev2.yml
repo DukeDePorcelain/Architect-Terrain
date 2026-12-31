@@ -1,0 +1,30 @@
+name: Architect Terrain Alpha14 Rev2 Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [architect-terrain-alpha14-rev2]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S alpha14 -B build -A x64
+      - run: cmake --build build --config Release --target ArchitectTerrainAlpha14Rev2 test_brush
+      - run: ctest --test-dir build -C Release -LE integration --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-Alpha14-Rev2-Win64
+          path: |
+            build/Release/ArchitectTerrainAlpha14Rev2.asi
+            scripts/install.ps1
+            scripts/rollback.ps1
+            README_ALPHA14_REV2_RU.txt
+          if-no-files-found: error
+  # Separate job: runs the Windows glue against a fake WHGame.dll.
+  integration:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S alpha14 -B build -A x64
+      - run: cmake --build build --config Release --target test_win_host
+      - run: ctest --test-dir build -C Release -L integration -V

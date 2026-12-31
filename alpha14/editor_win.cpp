@@ -11,6 +11,7 @@
 #include <cstring>
 #include <mutex>
 #include <set>
+#include <utility>
 #ifdef _MSC_VER
 #include <intrin.h>
 #define AT_RETURN_ADDRESS() _ReturnAddress()
@@ -78,6 +79,7 @@ struct GameIo {
   return WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(address),&value,sizeof value,&written)&&written==sizeof value;
  }
 };
+#include "proc_sync_win.hpp"
 static bool empty_queues(uintptr_t terrain){
  uintptr_t d=0;std::array<uintptr_t,6> a{},b{};
  return get(terrain+0x238,d)&&d&&read(d+0x10,a.data(),sizeof a)&&
@@ -100,14 +102,24 @@ using Render=void(*)(void*,uint32_t,uint32_t,void*);
 struct Sphere { float x,y,z,ground,radius; };
 static_assert(sizeof(Sphere)==20);
 using Invalidate=void(*)(void*,const Sphere*);
-struct Job { brush::Editor*editor=nullptr;GameIo*io=nullptr;const std::vector<int>*keys=nullptr;Sphere sphere{}; };
+enum class Action { Stroke, Undo, Redo };
+struct Job { brush::Editor*editor=nullptr;GameIo*io=nullptr;Action action=Action::Stroke;
+ int cx=0,cy=0,radius=0;double delta=0; };
+struct Outcome { brush::Result result{}; Sphere sphere{}; vegetation::Stats veg{};
+ bool invoked=false; };
 static uintptr_t base=0;
 static Render original=nullptr;
 static std::mutex guard;
 static Job job{};
-static bool armed=false,completed=false;
+static Outcome outcome{};
+static bool armed=false,completed=false,vegetationEnabled=false;
 static unsigned calls=0,site_hits=0;
 static const char* why="no frame callback";
+static Sphere sphere_for(const brush::Result&r){
+ const float x=(r.min[0]+r.max[0])*.5f,y=(r.min[1]+r.max[1])*.5f,z=(r.min[2]+r.max[2])*.5f;
+ const float hx=(r.max[0]-r.min[0])*.5f+1,hy=(r.max[1]-r.min[1])*.5f+1,hz=(r.max[2]-r.min[2])*.5f+1;
+ return {x,y,z,z,std::max(5.f,std::sqrt(hx*hx+hy*hy+hz*hz))};
+}
 static __declspec(noinline) void frame(void* p,uint32_t a,uint32_t b,void* c){
  const auto site=reinterpret_cast<uintptr_t>(AT_RETURN_ADDRESS());
  original(p,a,b,c);
@@ -120,21 +132,36 @@ static __declspec(noinline) void frame(void* p,uint32_t a,uint32_t b,void* c){
  if(!get(base+0x492b9a8,tid)||tid!=GetCurrentThreadId()){why="not main thread";return;}
  if(!get(base+0x5495108,renderer)||renderer!=reinterpret_cast<uintptr_t>(p)){why="renderer mismatch";return;}
  if(!read(reinterpret_cast<uintptr_t>(c),pass,sizeof pass)||pass[1]||pass[2]||pass[0x2d]){why="secondary render pass";return;}
- if(!job.editor->still_expected(*job.io,*job.keys)){why="sector content changed";return;}
  const uintptr_t terrain=job.io->l.terrain;
+ if(!job.io->live()){why="world changed";return;}
  if(!empty_queues(terrain)){why="mesh queues busy";return;}
  uintptr_t cvar=0;int value=0;
  if(!get(base+0x5495118,cvar)||!cvar||!get(cvar+0x370,value)){why="cvar unreadable";return;}
- if(!job.io->live()){why="world changed";return;}
- // Only field of the owner that 0x35411D0 reads is +0x18 = CTerrain*.
- uintptr_t owner[4]={0,0,0,terrain};
- // Consume before calling: never retry a partially executed native operation.
+ // Consume before any write. The UI worker never edits terrain.
  armed=false;
- auto flag=reinterpret_cast<volatile int*>(cvar+0x370);
- if(!value)*flag=1;
- reinterpret_cast<Invalidate>(base+0x35411d0)(owner,&job.sphere);
- if(!value)*flag=0;
- completed=true;why="returned";
+ const brush::Refresh applyNative=[&](const brush::Result&r){
+  const Sphere sphere=sphere_for(r);
+  uintptr_t again=0;int flagBefore=0;
+  if(!std::isfinite(sphere.radius)||sphere.radius>64||!job.io->live()||!empty_queues(terrain)||
+     !get(base+0x5495118,again)||again!=cvar||!get(cvar+0x370,flagBefore)||flagBefore!=value){
+   why="native preflight refused after writes";return false;
+  }
+  // Confirmed native deform wrapper; no retry after invocation.
+  uintptr_t owner[4]={0,0,0,terrain};
+  auto flag=reinterpret_cast<volatile int*>(cvar+0x370);
+  if(!value)*flag=1;
+  reinterpret_cast<Invalidate>(base+0x35411d0)(owner,&sphere);
+  if(!value)*flag=0;
+  outcome.sphere=sphere;outcome.invoked=true;why="returned";
+  // A vegetation refusal must NOT roll back a successful native mesh request.
+  outcome.veg=vegetation::request(*job.io,cvar,r,vegetationEnabled);
+  return true;
+ };
+ if(job.action==Action::Undo)outcome.result=job.editor->undo(*job.io,applyNative);
+ else if(job.action==Action::Redo)outcome.result=job.editor->redo(*job.io,applyNative);
+ else outcome.result=job.editor->stroke(*job.io,job.cx,job.cy,job.radius,job.delta,applyNative);
+ if(!outcome.invoked&&outcome.result.status!=brush::Status::RefreshRefused)why=outcome.result.why;
+ completed=true;
 }
 static bool install(FILE*f,uintptr_t b){
  if(!match(b+0x740fa0,"488bc44889580848896810488970184889782041564883ec4033db498bf8448af2488bf1")||
@@ -148,47 +175,32 @@ static bool install(FILE*f,uintptr_t b){
  if(!get(reinterpret_cast<uintptr_t>(slot),value)||value!=b+0xa62e24){
   fprintf(f,"HOOK refused: renderer slot already changed (remove Alpha13 / other experiment ASI)\n");return false;}
  base=b;original=reinterpret_cast<Render>(value);
+ vegetationEnabled=vegetation::anchors(b);
+ fprintf(f,"VEG anchors=%s (procedural regeneration only)\n",vegetationEnabled?"PASS":"FAIL");
  DWORD old=0,ignored=0;
  if(!VirtualProtect(const_cast<void**>(slot),sizeof(void*),PAGE_READWRITE,&old))return false;
  auto prev=InterlockedCompareExchangePointer(slot,reinterpret_cast<void*>(&frame),reinterpret_cast<void*>(value));
  bool restored=VirtualProtect(const_cast<void**>(slot),sizeof(void*),old,&ignored)!=0;
  return prev==reinterpret_cast<void*>(value)&&restored;
 }
-static bool run(FILE*f,const Job&next){
- {std::lock_guard<std::mutex> lock(guard);job=next;armed=true;completed=false;calls=site_hits=0;why="no frame callback";}
+static Outcome run(FILE*f,const Job&next){
+ {std::lock_guard<std::mutex> lock(guard);job=next;outcome={};armed=true;completed=false;calls=site_hits=0;why="no frame callback";}
  const auto end=GetTickCount64()+3000;
- do {Sleep(20);std::lock_guard<std::mutex> lock(guard);if(completed)break;}while(GetTickCount64()<end);
+ do {Sleep(10);std::lock_guard<std::mutex> lock(guard);if(completed)break;}while(GetTickCount64()<end);
  std::lock_guard<std::mutex> lock(guard);armed=false;job={};
- fprintf(f,"EXECUTOR done=%d reason=%s callbacks=%u siteHits=%u sphere=%.2f,%.2f,%.2f r=%.1f\n",
-  int(completed),why,calls,site_hits,next.sphere.x,next.sphere.y,next.sphere.z,next.sphere.radius);
- return completed;
+ if(!completed){outcome.result.status=brush::Status::Refused;outcome.result.why=why;}
+ fprintf(f,"EXECUTOR done=%d native=%d reason=%s callbacks=%u siteHits=%u sphere=%.2f,%.2f,%.2f r=%.1f\n",
+  int(completed),int(outcome.invoked),why,calls,site_hits,outcome.sphere.x,outcome.sphere.y,outcome.sphere.z,outcome.sphere.radius);
+ if(outcome.invoked){
+  const auto&v=outcome.veg;
+  fprintf(f,"VEG proc=%d merged=%d vegetation=%d decals=%d textureDelay=%d active=%u overlap=%u ready=%u marked=%u objects=%u skipped=%u reason=%s\n",
+   v.proc,v.merged,v.vegetation,v.decals,v.textureDelay,v.active,v.overlap,v.ready,v.marked,v.objects,v.skipped,v.why);
+ }
+ return std::move(outcome);
 }
 }
 
 // ------------------------------------------------------------------ UI / input
-struct Pending {
- bool active=false;unsigned attempts=0;float min[3]{},max[3]{};std::set<int> keys;
- void add(const brush::Result&r){
-  for(int i=0;i<3;i++){
-   min[i]=active?std::min(min[i],r.min[i]):r.min[i];
-   max[i]=active?std::max(max[i],r.max[i]):r.max[i];
-  }
-  keys.insert(r.sectors.begin(),r.sectors.end());active=true;attempts=0;
- }
- refresh::Sphere sphere()const{
-  const float x=(min[0]+max[0])*.5f,y=(min[1]+max[1])*.5f,z=(min[2]+max[2])*.5f;
-  const float hx=(max[0]-min[0])*.5f+1,hy=(max[1]-min[1])*.5f+1,hz=(max[2]-min[2])*.5f+1;
-  return {x,y,z,z,std::min(64.f,std::max(5.f,std::sqrt(hx*hx+hy*hy+hz*hz)))};
- }
-};
-static bool flush_refresh(FILE*f,brush::Editor&ed,GameIo&io,Pending&pending){
- if(!pending.active)return true;
- std::vector<int> keys(pending.keys.begin(),pending.keys.end());
- ++pending.attempts;
- if(refresh::run(f,{&ed,&io,&keys,pending.sphere()})){pending={};return true;}
- if(pending.attempts>=5){fprintf(f,"REFRESH abandoned after 5 attempts; heights are written, mesh may be stale\n");pending={};}
- return false;
-}
 static bool down(int k){return (GetAsyncKeyState(k)&0x8000)!=0;}
 static bool chord(int k){return down(VK_CONTROL)&&down(VK_SHIFT)&&!down(VK_MENU)&&down(k);}
 enum Key { Toggle, Raise, Lower, Undo, Redo, RadiusUp, RadiusDown, StrengthUp, StrengthDown, KeyCount };
@@ -199,9 +211,9 @@ static DWORD WINAPI run(void*){
  HMODULE pin=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(self),&pin))return 0;
  wchar_t path[MAX_PATH]{};DWORD len=GetModuleFileNameW(self,path,MAX_PATH);
  if(!len||len>=MAX_PATH)return 0;
- auto slash=wcsrchr(path,L'\\');if(!slash||wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrainAlpha14.log"))return 0;
+ auto slash=wcsrchr(path,L'\\');if(!slash||wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrainAlpha14Rev2.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain Alpha14 | brush editor | volatile (nothing is saved)\n");fflush(f);
+ fprintf(f,"Architect Terrain Alpha14 Rev2 | brush editor | volatile (nothing is saved)\n");fflush(f);
  Runtime rt{};
  for(int i=0;i<120&&!rt.base;++i){rt.base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!rt.base)Sleep(1000);}
  if(!rt.base||!verify_build(f,rt.base)){fprintf(f,"STOP unsupported game\n");fclose(f);return 0;}
@@ -209,7 +221,7 @@ static DWORD WINAPI run(void*){
  if(!refresh::install(f,rt.base)){fprintf(f,"STOP hook refused; no writes\n");fclose(f);return 0;}
  fprintf(f,"READY Ctrl+Shift+F9 brush mode\n");fflush(f);
 
- brush::Editor editor;Pending pending;Layout prior{};bool had=false,enabled=false;
+ brush::Editor editor;Layout prior{};bool had=false,enabled=false;
  int radius=4,strength=3;
  bool wasDown[KeyCount]{};uint64_t repeatAt[KeyCount]{};
  wchar_t message[240]=L"Ctrl+Shift+F9: brush mode";uint64_t messageUntil=UINT64_MAX;   // hint stays until first use
@@ -235,12 +247,11 @@ static DWORD WINAPI run(void*){
   GameIo io{rt,{},{}};
   const bool world=rt.current(io.l);
   if(world){
-   if(had&&!same(prior,io.l)&&!editor.locked()){editor.reset();pending={};fprintf(f,"WORLD changed: history cleared\n");say(L"World reloaded - history cleared");}
+   if(had&&!same(prior,io.l)&&!editor.locked()){editor.reset();fprintf(f,"WORLD changed: history cleared\n");say(L"World reloaded - history cleared");}
    prior=io.l;had=true;
   }
   OverlayFrame frame{};
   if(enabled&&focused&&world){
-   flush_refresh(f,editor,io,pending);
    // Cursor: camera ray against checked sector copies.
    at::Camera cam{};at::RayHit hit{};ATStatus st=AT_NOT_READY;bool aim=false;int cx=0,cy=0;double flat=0;
    brush::Surface<GameIo> surface(editor,io);
@@ -249,35 +260,39 @@ static DWORD WINAPI run(void*){
     cx=int(std::lround(hit.p.x));cy=int(std::lround(hit.p.y));
     flat=std::hypot(cx-cam.pos.x,cy-cam.pos.y);aim=hit.distance>=3&&hit.distance<=60;
    }
+   bool didEdit=false;
    const bool undo=fire[Undo],redo=fire[Redo],raise=fire[Raise],lower=fire[Lower];
    if(int(undo)+int(redo)+int(raise)+int(lower)==1){
-    brush::Result r;const char*op=undo?"UNDO":redo?"REDO":raise?"RAISE":"LOWER";bool attempted=false;
-    if(!editor.locked()&&!empty_queues(io.l.terrain))say(L"Mesh is still rebuilding - try again");
-    else if(undo){r=editor.undo(io);attempted=true;}
-    else if(redo){r=editor.redo(io);attempted=true;}
+    const char*op=undo?"UNDO":redo?"REDO":raise?"RAISE":"LOWER";
+    bool attempted=false;
+    refresh::Job next{&editor,&io,undo?refresh::Action::Undo:redo?refresh::Action::Redo:refresh::Action::Stroke,
+      cx,cy,radius,raise?Strengths[strength]:-Strengths[strength]};
+    if(editor.locked())say(L"LOCKED - quit without saving");
+    else if(undo||redo)attempted=true;
     else if(!aim)say(L"Aim at terrain 3-60 m away");
     else if(flat<radius+.5)say(L"Too close: the brush would reach your feet");
-    else{r=editor.stroke(io,cx,cy,radius,raise?Strengths[strength]:-Strengths[strength]);attempted=true;}
+    else attempted=true;
     if(attempted){
+     const auto result=refresh::run(f,next);const auto&r=result.result;
      fprintf(f,"%s status=%d why=%s centre=%d,%d radius=%d strength=%.2f words=%u vertices=%u sectors=%u clamped=%u purged=%u undo=%u redo=%u\n",
       op,int(r.status),r.why,cx,cy,radius,Strengths[strength],r.words,r.vertices,unsigned(r.sectors.size()),r.clamped,r.purged,
       unsigned(editor.undo_depth()),unsigned(editor.redo_depth()));
      if(r.status==brush::Status::Ok){
-      pending.add(r);
-      const bool shown=flush_refresh(f,editor,io,pending);
+      didEdit=true;
       swprintf_s(message,240,L"%hs: %u points%ls%ls%ls",op,r.vertices,r.clamped?L" | height limit reached":L"",
-       r.purged?L" | reloaded area dropped from history":L"",shown?L"":L" | mesh refresh pending");
+       r.purged?L" | reloaded area dropped from history":L"",result.veg.marked?L" | proc veg queued":L"");
       messageUntil=GetTickCount64()+4000;
      }else{swprintf_s(message,240,L"%hs refused: %hs",op,r.why);messageUntil=GetTickCount64()+5000;}
      fflush(f);
     }
    }
    if(aim){
+    brush::Surface<GameIo> updatedSurface(editor,io);
     const double aspect=double(rect.right-rect.left)/double(rect.bottom-rect.top);
     frame.hit=std::abs((cam.tanX/cam.tanY)/aspect-1)<.15;
     for(unsigned i=0;i<at::RingPoints&&frame.hit;i++){
      const double a=6.283185307179586*i/at::RingPoints,x=cx+std::cos(a)*radius,y=cy+std::sin(a)*radius;double z=0;
-     if(at::height_at(surface,x,y,z)==AT_OK)frame.visible[i]=at::project(cam,{x,y,z+.08},frame.points[i]);
+     if(at::height_at(didEdit?updatedSurface:surface,x,y,z)==AT_OK)frame.visible[i]=at::project(cam,{x,y,z+.08},frame.points[i]);
     }
    }
    if(GetTickCount64()>messageUntil){
@@ -286,7 +301,7 @@ static DWORD WINAPI run(void*){
     else swprintf_s(message,240,L"No target (%d). Aim at terrain 3-60 m away",int(st));
    }
   }else if(enabled&&!world)wcscpy_s(message,240,L"World not ready");
-  swprintf_s(frame.title,240,enabled?L"ARCHITECT TERRAIN 14 | R %d m (PgUp/Dn) | %.2f m (Home/End) | undo %u":L"ARCHITECT TERRAIN 14",
+  swprintf_s(frame.title,240,enabled?L"ARCHITECT TERRAIN 14 R2 | R %d m (PgUp/Dn) | %.2f m (Home/End) | undo %u":L"ARCHITECT TERRAIN 14 R2",
    radius,Strengths[strength],unsigned(editor.undo_depth()));
   wcscpy_s(frame.label,240,message);
   if(focused&&(enabled||GetTickCount64()<=messageUntil))overlay.show(window,rect,frame,f);else overlay.hide();

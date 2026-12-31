@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <memory>
 #include <vector>
 namespace brush {
@@ -22,13 +23,15 @@ constexpr size_t HistoryLimit=256;
 struct View { uintptr_t node=0; Node n{}; Words w{}; };
 struct Edit { int key=0; uint32_t index=0, from=0, to=0; };
 using Stroke=std::vector<Edit>;
-enum class Status { Ok, Empty, Refused, Conflict, Failed, Locked };
+enum class Status { Ok, Empty, Refused, Conflict, Failed, Locked, RefreshRefused };
 struct Result {
  Status status=Status::Refused; const char* why="";
  unsigned vertices=0, words=0, clamped=0, purged=0;
  float min[3]{}, max[3]{};           // world bounds of changed vertices
  std::vector<int> sectors;
 };
+// A refresh callback returns false ONLY before any native invalidation was invoked.
+using Refresh = std::function<bool(const Result&)>;
 inline double falloff(double d,double radius){
  if(!(d<radius))return 0;
  const double t=1-d/radius;return t*t*(3-2*t);
@@ -103,7 +106,7 @@ private:
   for(auto&p:views)r.sectors.push_back(p.first);
  }
  // All-or-nothing write of one stroke over already loaded sectors.
- template<class Io> Status commit(Io&io,Views&views,Stroke&s){
+ template<class Io> Status commit(Io&io,Views&views,Stroke&s,const Result&r,const Refresh&refresh){
   for(auto&e:s){
    const uint32_t now=views.at(e.key)->w[e.index];
    if((now^e.from)&~MaterialMask)return Status::Conflict;
@@ -120,21 +123,32 @@ private:
    v.w[e.index]=e.to;
   }
   Status result=Status::Ok;
+  auto verified=[&](){
+   for(auto&p:views){
+    auto now=std::make_unique<View>(); const auto&v=*p.second;
+    if(!io.snapshot(p.first,*now)||now->node!=v.node||!at::same_node(now->n,v.n)||now->w!=v.w)return false;
+   }
+   return true;
+  };
   if(done!=s.size()){
    result=Status::Failed;
-   // The failed word may or may not have landed; look before restoring.
-   const Edit&f=s[done];auto now=std::make_unique<View>();
-   if(!io.snapshot(f.key,*now))result=Status::Locked;
-   else if(now->w[f.index]==f.to){views.at(f.key)->w[f.index]=f.to;++done;}
-   while(done&&result!=Status::Locked){
+   // A failed store may have landed. Never restore through a replaced node.
+   const Edit&f=s[done];auto now=std::make_unique<View>();auto&v=*views.at(f.key);
+   if(!io.snapshot(f.key,*now)||now->node!=v.node||!at::same_node(now->n,v.n))result=Status::Locked;
+   else if(now->w[f.index]==f.to){v.w[f.index]=f.to;++done;}
+   else if(now->w[f.index]!=f.from)result=Status::Locked;
+  }
+  if(result!=Status::Locked&&!verified())result=Status::Locked;
+  // No history is published before the native invocation returns. A refused
+  // preflight has not run the native call, so restore all exact edited words.
+  if(result==Status::Ok&&refresh&&!refresh(r))result=Status::RefreshRefused;
+  if(result==Status::Failed||result==Status::RefreshRefused){
+   while(done){
     const Edit&e=s[done-1];View&v=*views.at(e.key);
     if(!io.put(e.key,v,e.index,e.to,e.from)){result=Status::Locked;break;}
     v.w[e.index]=e.from;--done;
    }
-  }
-  if(result!=Status::Locked)for(auto&p:views){
-   auto now=std::make_unique<View>();
-   if(!io.snapshot(p.first,*now)||now->w!=p.second->w){result=Status::Locked;break;}
+   if(result!=Status::Locked&&!verified())result=Status::Locked;
   }
   if(result==Status::Locked){lockedFlag=true;return result;}
   if(result==Status::Ok)for(auto&p:views)tracked.at(p.first)->expected=p.second->w;
@@ -143,7 +157,7 @@ private:
 
 public:
  // delta > 0 raises, < 0 lowers. (cx,cy) is the centre vertex.
- template<class Io> Result stroke(Io&io,int cx,int cy,int radius,double delta){
+ template<class Io> Result stroke(Io&io,int cx,int cy,int radius,double delta,const Refresh&refresh={}){
   Result r;purgedCount=0;
   auto refuse=[&](Status s,const char*why){r.status=s;r.why=why;r.purged=purgedCount;return r;};
   if(lockedFlag)return refuse(Status::Locked,"editor locked");
@@ -196,8 +210,8 @@ public:
   for(auto it=views.begin();it!=views.end();)it=used.count(it->first)?std::next(it):views.erase(it);
   if(s.empty())return refuse(Status::Empty,r.clamped?"sector height limit reached":"nothing to change");
   describe(s,views,r);
-  r.status=commit(io,views,s);r.purged=purgedCount;
-  r.why=r.status==Status::Ok?"ok":r.status==Status::Conflict?"sector changed":r.status==Status::Failed?"write failed, restored":"write/verify failed";
+  r.status=commit(io,views,s,r,refresh);r.purged=purgedCount;
+  r.why=r.status==Status::Ok?"ok":r.status==Status::Conflict?"sector changed":r.status==Status::Failed?"write failed, restored":r.status==Status::RefreshRefused?"refresh preflight refused, heights restored":"write/verify failed";
   if(r.status==Status::Ok){
    redoStack.clear();undoStack.push_back(std::move(s));
    if(undoStack.size()>HistoryLimit)undoStack.erase(undoStack.begin());
@@ -206,7 +220,7 @@ public:
  }
 
 private:
- template<class Io> Result step_history(Io&io,std::vector<Stroke>&source,std::vector<Stroke>&target,bool reverse){
+ template<class Io> Result step_history(Io&io,std::vector<Stroke>&source,std::vector<Stroke>&target,bool reverse,const Refresh&refresh){
   Result r;purgedCount=0;
   auto done=[&](Status s,const char*why){r.status=s;r.why=why;r.purged=purgedCount;return r;};
   if(lockedFlag)return done(Status::Locked,"editor locked");
@@ -224,13 +238,13 @@ private:
   Stroke s=source.back();
   if(reverse){std::reverse(s.begin(),s.end());for(auto&e:s)std::swap(e.from,e.to);}
   describe(s,views,r);
-  const Status status=commit(io,views,s);
+  const Status status=commit(io,views,s,r,refresh);
   if(status==Status::Ok){target.push_back(std::move(source.back()));source.pop_back();}
-  return done(status,status==Status::Ok?"ok":status==Status::Conflict?"sector changed":status==Status::Failed?"write failed, restored":"write/verify failed");
+  return done(status,status==Status::Ok?"ok":status==Status::Conflict?"sector changed":status==Status::Failed?"write failed, restored":status==Status::RefreshRefused?"refresh preflight refused, heights restored":"write/verify failed");
  }
 public:
- template<class Io> Result undo(Io&io){return step_history(io,undoStack,redoStack,true);}
- template<class Io> Result redo(Io&io){return step_history(io,redoStack,undoStack,false);}
+ template<class Io> Result undo(Io&io,const Refresh&refresh={}){return step_history(io,undoStack,redoStack,true,refresh);}
+ template<class Io> Result redo(Io&io,const Refresh&refresh={}){return step_history(io,redoStack,undoStack,false,refresh);}
 
  // Used on the render thread right before mesh invalidation.
  template<class Io> bool still_expected(Io&io,const std::vector<int>&keys){

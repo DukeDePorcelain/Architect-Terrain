@@ -61,6 +61,27 @@ int main(){
  code(0x3541212,"488b05ff3ef501440f2974247083b87003000000");
  code(0x3541453,"4533c033d2e843fb1ffd");code(0x354540e,"e8bdbdffff");
  code(0x4e6649,"488b0db8eafa044c8bce448b056e7a43048b156c7a4304488b01ff9028050000");
+ code(0x741b75,"488b1d2435d5044c8bea0f2970b84533e40f2978a8440f294098488b5328");
+ code(0x742033,"33d2488bcbe8533de102");
+ code(0x3555e44,"488b0c17e8f3aaffff84c0");
+ code(0x3550a46,"f6878800000001740732c0e9420c000033d2488bcf");
+ code(0x3550ea5,"488b0df441f401410f28d1410f28cae8d344effc");
+ code(0x355168f,"808f8800000001b001");
+ code(0x524008,"4883ec28f30f1089440100004c8d8938010000");
+ code(0x524055,"8b8134010000f20f10812c010000f20f1102f20f1044240c8942088b442414f20f11420c894214");
+ code(0x15c2fff,"488d975407000048894424204533c9488d0d2b65a7024533c0");
+ code(0x15c4624,"488d977007000048894424204533c9488d0d5693a702");
+ code(0x15c0cab,"488d974c050000488d055f37a702458bc6488d0d4537a702");
+ code(0x15c086b,"488d5754488944242041b900000001488d0d7f45a702");
+ code(0x15c17d6,"488d97880300004889442420488d0d274ca702");
+ // Active procedural nodes: one inside the edited area and one well outside.
+ auto procNode=(uintptr_t)zeroed(0x188), farNode=(uintptr_t)zeroed(0x188), procList=(uintptr_t)zeroed(16);
+ poke(procList,procNode);poke(procList+8,farNode);
+ poke(fakeTerrain+0x108,procList);poke(fakeTerrain+0x110,procList+16);poke(fakeTerrain+0x118,procList+16);
+ poke(procNode+0x12c,proc_sync::Bounds{{2048,1920,0},{2112,1984,300},0});
+ poke(farNode+0x12c,proc_sync::Bounds{{2560,2560,0},{2624,2624,300},0});
+ poke<unsigned char>(procNode+0x88,0x81);poke<unsigned char>(farNode+0x88,0x81);
+ poke<int>(fakeCvar+0x754,1);
  FILE*log=stdout;
  CHECK(refresh::install(log,B));CHECK(!refresh::install(log,B));   // second hook refused
  jump(0x35411d0,(uintptr_t)&invalidate);
@@ -78,22 +99,27 @@ int main(){
  struct Ctx{std::function<void()> work;std::atomic<bool>*done;} ctx;
  ctx.done=&finished;
  ctx.work=[&]{
-  Pending pending;
-  auto step=[&](brush::Result r){CHECK(r.status==brush::Status::Ok);pending.add(r);const int n=invalidations;
-   CHECK(flush_refresh(log,editor,io,pending));CHECK(invalidations==n+1&&flagDuringCall==1);
-   CHECK(*reinterpret_cast<int*>(fakeCvar+0x370)==0);CHECK(lastSphere.radius>=5);};
-  auto r=editor.stroke(io,cx,cy,6,.5);CHECK(r.sectors.size()==4);step(r);
+  auto step=[&](refresh::Action action,int x=0,int y=0,int radius=6,double delta=.5){
+   if(!x)x=cx;if(!y)y=cy;
+   const int n=invalidations;
+   auto r=refresh::run(log,{&editor,&io,action,x,y,radius,delta});
+   CHECK(r.result.status==brush::Status::Ok&&r.invoked&&invalidations==n+1&&flagDuringCall==1);
+   CHECK(*reinterpret_cast<int*>(fakeCvar+0x370)==0);CHECK(lastSphere.radius>=5);return r;
+  };
+  auto r=step(refresh::Action::Stroke,cx,cy,6,.5);CHECK(r.result.sectors.size()==4);
+  CHECK(r.veg.marked==1&&*reinterpret_cast<unsigned char*>(procNode+0x88)==0x80);
+  CHECK(*reinterpret_cast<unsigned char*>(farNode+0x88)==0x81);
   CHECK(std::hypot(lastSphere.x-cx,lastSphere.y-cy)<.01&&lastSphere.radius>7);
   CHECK(copy()!=original);
   const auto once=copy();
-  step(editor.stroke(io,cx,cy,6,-.25));step(editor.undo(io));CHECK(copy()==once);
-  step(editor.undo(io));CHECK(copy()==original);step(editor.redo(io));CHECK(copy()==once);step(editor.undo(io));
-  // busy mesh queues: no native call, refresh stays pending
-  auto r2=editor.stroke(io,cx-20,cy-20,3,.5);CHECK(r2.status==brush::Status::Ok);pending.add(r2);
+  step(refresh::Action::Stroke,cx,cy,6,-.25);step(refresh::Action::Undo);CHECK(copy()==once);
+  step(refresh::Action::Undo);CHECK(copy()==original);step(refresh::Action::Redo);CHECK(copy()==once);step(refresh::Action::Undo);
+  // Busy mesh queues: no height writes, history edits or native call.
   poke<uintptr_t>(d+0x10,1);poke<uintptr_t>(d+0x18,0);const int n=invalidations;
-  CHECK(!flush_refresh(log,editor,io,pending)&&pending.active&&invalidations==n);
-  poke<uintptr_t>(d+0x10,0);CHECK(flush_refresh(log,editor,io,pending)&&invalidations==n+1);
-  CHECK(editor.undo(io).status==brush::Status::Ok&&copy()==original);
+  auto blocked=refresh::run(log,{&editor,&io,refresh::Action::Stroke,cx-20,cy-20,3,.5});
+  CHECK(!blocked.invoked&&blocked.result.status==brush::Status::Refused&&invalidations==n&&copy()==original);
+  poke<uintptr_t>(d+0x10,0);
+  step(refresh::Action::Stroke,cx-20,cy-20,3,.5);step(refresh::Action::Undo);CHECK(copy()==original);
   // read-only page: refused without writing
   DWORD was=0;CHECK(VirtualProtect(samples.begin()->second,at::Words*4,PAGE_READONLY,&was));
   CHECK(editor.stroke(io,cx,cy,6,.5).status==brush::Status::Refused&&copy()==original);

@@ -1,7 +1,7 @@
-# Publishes this source tree to branch architect-terrain-alpha14. main is not touched.
+# Publishes this source tree to branch architect-terrain-alpha14-rev2. main is not touched.
 param(
   [string]$Repo = 'C:\Users\User\OneDrive\Desktop\Architect-Terrain',
-  [string]$Branch = 'architect-terrain-alpha14'
+  [string]$Branch = 'architect-terrain-alpha14-rev2'
 )
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
@@ -13,9 +13,12 @@ Git fetch origin
 if ($LASTEXITCODE -eq 0) { Git switch $Branch }
 else {
   & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/$Branch"
-  if ($LASTEXITCODE -eq 0) { Git switch --track "origin/$Branch" } else { Git switch -c $Branch origin/main }
+  if ($LASTEXITCODE -eq 0) { Git switch --track "origin/$Branch" } else {
+    & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/architect-terrain-alpha14"
+    if ($LASTEXITCODE -eq 0) { Git switch -c $Branch origin/architect-terrain-alpha14 } else { Git switch -c $Branch origin/main }
+  }
 }
-$items = 'alpha14','labstream','scripts','.github\workflows\alpha14.yml','README_ALPHA14_RU.txt'
+$items = 'alpha14','labstream','scripts','.github\workflows\alpha14-rev2.yml','README_ALPHA14_REV2_RU.txt'
 foreach ($item in $items) {
   $from = Join-Path $source $item
   $to = Join-Path $Repo $item
@@ -27,6 +30,6 @@ foreach ($item in $items) {
 }
 Git add -- @items
 & git.exe -C $Repo diff --cached --quiet
-if ($LASTEXITCODE -ne 0) { Git commit -m 'Architect Terrain Alpha14: brush editor with undo/redo' }
+if ($LASTEXITCODE -ne 0) { Git commit -m 'Architect Terrain Alpha14 Rev2: main-frame brush transaction and local procedural refresh' }
 Git push -u origin $Branch
 Write-Host "Pushed. Actions: https://github.com/DukeDePorcelain/Architect-Terrain/actions"

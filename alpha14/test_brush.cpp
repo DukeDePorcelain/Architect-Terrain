@@ -1,4 +1,5 @@
 #include "brush_core.hpp"
+#include "proc_sync.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -132,6 +133,31 @@ int main(){
   const uint32_t before=v.w[at_];v.w[at_]=(before&~MaterialMask)|0x12345u;
   auto r=e.undo(m);CHECK(r.status==Status::Ok&&r.purged==0);CHECK((v.w[at_]&MaterialMask)==0x12345u&&(v.w[at_]>>20)==(before>>20)-10);
   CHECK(e.redo(m).status==Status::Ok&&(v.w[at_]&MaterialMask)==0x12345u&&(v.w[at_]>>20)==(before>>20));}
+ // Native-preflight refusal is transactional: no history is published or lost.
+ {Mock m;Editor e;View v;CHECK(e.load(m,K,v));auto initial=m.dump();
+  unsigned called=0;
+  Refresh deny=[&](const Result&r){++called;CHECK(r.words>0);return false;};
+  CHECK(e.stroke(m,cx,cy,5,.5,deny).status==Status::RefreshRefused);
+  CHECK(called==1&&same_as(m,initial)&&e.undo_depth()==0&&e.redo_depth()==0&&!e.locked());
+  Refresh allow=[&](const Result&){++called;return true;};
+  CHECK(e.stroke(m,cx,cy,5,.5,allow).status==Status::Ok);auto raised=m.dump();
+  CHECK(e.undo(m,deny).status==Status::RefreshRefused&&same_as(m,raised)&&e.undo_depth()==1&&e.redo_depth()==0);
+  CHECK(e.undo(m,allow).status==Status::Ok&&same_as(m,initial)&&e.redo_depth()==1);
+  CHECK(e.redo(m,deny).status==Status::RefreshRefused&&same_as(m,initial)&&e.redo_depth()==1);
+  CHECK(e.stroke(m,cx+3,cy,5,.5,deny).status==Status::RefreshRefused&&same_as(m,initial)&&e.redo_depth()==1);
+  CHECK(e.redo(m,allow).status==Status::Ok&&same_as(m,raised));
+ }
+ {Mock m;Editor e;Refresh denyAndLose=[&](const Result&){m.dieAt=m.puts;return false;};
+  CHECK(e.stroke(m,cx,cy,5,.5,denyAndLose).status==Status::Locked&&e.locked());}
+ {using namespace proc_sync;size_t n=99;
+  CHECK(count({},MaxActive,n)&&n==0);CHECK(count({0x10000,0x10010,0x10020},MaxActive,n)&&n==2);
+  CHECK(!count({0x10000,0x10020,0x10010},MaxActive,n));
+  CHECK(!count({0x10000,0x10001,0x10020},MaxActive,n));
+  CHECK(!count({0x10000,0x20000,0x20000},MaxActive,n));
+  const Bounds local{{100,100,30},{164,164,50},0},far{{200,200,30},{264,264,50},0},big{{0,0,0},{4096,4096,500},0};
+  float lo[3]={120,120,52},hi[3]={125,125,54};
+  CHECK(intersects(local,lo,hi)&&bounded(local)&&!intersects(far,lo,hi)&&!bounded(big));
+ }
  // Bad arguments.
  {Mock m;Editor e;CHECK(e.stroke(m,cx,cy,1,.5).status==Status::Refused);CHECK(e.stroke(m,cx,cy,17,.5).status==Status::Refused);
   CHECK(e.stroke(m,cx,cy,5,0).status==Status::Refused);CHECK(e.stroke(m,-1,cy,5,.5).status==Status::Refused);CHECK(m.puts==0);}
