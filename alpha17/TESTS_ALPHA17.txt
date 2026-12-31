@@ -1,0 +1,70 @@
+ALPHA17 — OFFLINE EVIDENCE AND TESTS
+Exact DLL SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2.
+Timestamp 699C44D3, SizeOfImage 05B2B000.
+Alpha16 log SHA256 f61c40c6a811450a9865ad63f897760eeccc40bd15b45a03e25422bfa57ac30e:
+profile default generation 84, 181 records / 2 sectors, eight RESTORE status=0,
+last RESTORE_SCAN candidate=0. No new in-game claims.
+
+NATIVE CAMERA (objdump, x64, .pdata)
+0x669fd7 -> 0x7f6de0 (CViewSystem active-view update; parent .pdata range
+0x7f6de0–0x7f7642; CViewSystem RTTI/vtable 0x405c6e8).
+0x7f6eaa invokes CView update; 0x7f6ead compares against active view;
+0x7f6eb6 identifies CView+0xe8 camera; 0x7f74d4 calls 0x537e04 on the
+view camera; 0x7f7508–0x7f7518 calls CSystem virtual +0x428.
+CSystem vtable 0x3dc1888+0x428 -> 0x7f76a0, adjusts RCX+0x288 then
+tailcalls native camera copy/assignment 0x4270e0. +0x430 reads the same
+field (0x5d7a40). 0x66a00f -> GetViewCamera then passes result to engine
+virtual +0x40 at 0x66a01f; this is after the CViewSystem call above.
+Recalc 0x537e04–0x53905f uses matrix and existing lens, writes derived
+planes and fields through +0x2f0, tails to 0x5e9ae0. Existing native
+calls recalculate after matrix updates, e.g. 0x7f74d4.
+Implementation calls original setter first, then overwrites only the
+12 float transform in CSystem camera on main thread, recalculates
+with native routine. It never writes the CView or player transform.
+Explicit opt-in flight; known return site, live object, vtable, lens,
+writable span, foreground, heartbeat, slot identities and version checks.
+The game may still have other camera paths or modes; no proof of actual
+visual render/streaming without Windows game testing.
+
+NATIVE INPUT
+CDXInput MSVC RTTI .?AVCDXInput@@ -> primary vtable RVA 0x4077eb8.
+0xda66bc installs that vtable; 0xda6670 stores constructed pointer at
+environment +0x40; CSystem +0x2d8 accessor 0x5a1490 reads [sys+0x20]+0x40.
+CDXInput +0x68 slot 13 = 0x862b78; checks forced arg and EnableEventPosting
+flag, checks SInputEvent key +0x10, value +0x18, state +0x04, then dispatches.
+0x862760–0x8627cf builds SInputEvent and calls that virtual slot.
+0x38374f4 slot 14 touch path uses same native event-posting guard.
+0x3836e90 identified by "InputDebug: EnableEventPosting(%s)".
+We do not mutate that flag (avoids permanent input-disable risk).
+ClearKeyState slot 37 = 0x860b28; ClearAnalogKeyState slot 38 = 0x860de0.
+Mouse registration 0x13d6fbf/0x13d6ff2: maxis_x 0x10a, maxis_y 0x10b;
+mouse1 0x100, mwheel_up/down 0x108/0x109. Main capture drops ordinary
+native input events while camera actually updates, permits system events.
+DirectInput state polling / window messages / menus / other mods still
+require an in-game check; no claim of absolute isolation.
+
+TESTS EXECUTED (Linux GCC C++17):
+PASS test_brush (all existing multi-sector brush tests)
+PASS test_merged (packed XYZ, native triangular height, locality and undo)
+PASS test_refresh_queue (coalescing, failures, retries, identity, expiration)
+PASS test_tools (Alpha15 tools, mixed history, halo, fuzz, HUD)
+PASS test_profile (exact replay, idempotence, seam/halo, reset/undo/redo,
+      real filesystem atomic save, corruption, backups and profile locks)
+PASS test_flight (orthonormal pose/projection, input normalization,
+      speed/delta/range/camera-lens guards, tool selection, timed stamps)
+PASS test_flight_bridge (actual hook code with mocked game/OS functions:
+      signature refusal, CAS install, passive original, accepted site,
+      native matrix only, input suppression including forced,
+      system events forwarded, focus/lease loss, foreign thread/site,
+      unsupported state, live slot replacement stops capture)
+PASS verify_alpha17.py (19 byte anchors, 7 vtable slots, 4 call/jump
+      targets, 2 call encodings, 3 native labels, SHA256)
+PASS verify_rev2.py, verify_rev3.py, verify_rev4.py (previous native anchors)
+Verified byte-identical to Alpha16: all labstream/ source files,
+brush_core.hpp, brush_tools.hpp, profile_core.hpp, profile_io.hpp,
+merged_sync_win.hpp, proc_sync_win.hpp, refresh_queue.hpp, profile.ps1.
+Old CY test name changed to TestCenterY to avoid Windows SDK conflict.
+
+NOT EXECUTED LOCALLY: Windows MSVC build, Windows fake-host integration,
+PowerShell install/rollback or KCD2 gameplay. GitHub Actions performs
+Windows build/tests and produces the ASI only if jobs pass.
