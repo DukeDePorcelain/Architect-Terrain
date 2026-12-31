@@ -21,6 +21,7 @@ constexpr int MinRadius=2, MaxRadius=16;
 constexpr double MinStrength=.05, MaxStrength=1.0;
 constexpr size_t HistoryLimit=256;
 struct View { uintptr_t node=0; Node n{}; Words w{}; };
+struct SectorHeights { float base=0,step=0; Words baseline{},expected{}; };
 struct Edit { int key=0; uint32_t index=0, from=0, to=0; };
 using Stroke=std::vector<Edit>;
 enum class Status { Ok, Empty, Refused, Conflict, Failed, Locked, RefreshRefused };
@@ -45,7 +46,7 @@ inline bool same_heights(const Words&a,const Words&b){
 }
 
 class Editor {
- struct Tracked { float base=0,step=0; Words baseline{},expected{}; };
+ using Tracked=SectorHeights;
  std::map<int,std::unique_ptr<Tracked>> tracked;
  std::vector<Stroke> undoStack,redoStack;
  unsigned purgedCount=0;
@@ -63,6 +64,7 @@ class Editor {
 public:
  void reset(){tracked.clear();undoStack.clear();redoStack.clear();purgedCount=0;lockedFlag=false;}
  bool locked()const{return lockedFlag;}
+ bool sector_heights(int key,SectorHeights&out)const{auto it=tracked.find(key);if(it==tracked.end())return false;out=*it->second;return true;}
  size_t undo_depth()const{return undoStack.size();}
  size_t redo_depth()const{return redoStack.size();}
 

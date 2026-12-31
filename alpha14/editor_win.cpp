@@ -80,6 +80,7 @@ struct GameIo {
  }
 };
 #include "proc_sync_win.hpp"
+#include "merged_sync_win.hpp"
 static bool empty_queues(uintptr_t terrain){
  uintptr_t d=0;std::array<uintptr_t,6> a{},b{};
  return get(terrain+0x238,d)&&d&&read(d+0x10,a.data(),sizeof a)&&
@@ -124,19 +125,23 @@ static __declspec(noinline) void frame(void* p,uint32_t a,uint32_t b,void* c){
  const auto site=reinterpret_cast<uintptr_t>(AT_RETURN_ADDRESS());
  original(p,a,b,c);
  std::unique_lock<std::mutex> lock(guard,std::try_to_lock);
- if(!lock||!armed)return;
- ++calls;
+ if(!lock||(!armed&&!merged_sync::wanted()))return;
+ if(armed)++calls;
  if(site!=base+0x4e6669){why="other call site";return;}
- ++site_hits;
+ if(armed)++site_hits;
  DWORD tid=0;uintptr_t renderer=0;unsigned char pass[0x2e]{};
  if(!get(base+0x492b9a8,tid)||tid!=GetCurrentThreadId()){why="not main thread";return;}
  if(!get(base+0x5495108,renderer)||renderer!=reinterpret_cast<uintptr_t>(p)){why="renderer mismatch";return;}
  if(!read(reinterpret_cast<uintptr_t>(c),pass,sizeof pass)||pass[1]||pass[2]||pass[0x2d]){why="secondary render pass";return;}
+ uintptr_t cvar=0;int value=0;
+ if(!get(base+0x5495118,cvar)||!cvar||!get(cvar+0x370,value)){why="cvar unreadable";return;}
+ // This is the verified call immediately before the native merged-mesh manager.
+ // Even with no brush request, finish bounded, asynchronous refreshes.
+ try{merged_sync::tick(cvar);}catch(...){++merged_sync::counts.refused;}
+ if(!armed)return;
  const uintptr_t terrain=job.io->l.terrain;
  if(!job.io->live()){why="world changed";return;}
  if(!empty_queues(terrain)){why="mesh queues busy";return;}
- uintptr_t cvar=0;int value=0;
- if(!get(base+0x5495118,cvar)||!cvar||!get(cvar+0x370,value)){why="cvar unreadable";return;}
  // Consume before any write. The UI worker never edits terrain.
  armed=false;
  const brush::Refresh applyNative=[&](const brush::Result&r){
@@ -160,6 +165,9 @@ static __declspec(noinline) void frame(void* p,uint32_t a,uint32_t b,void* c){
  if(job.action==Action::Undo)outcome.result=job.editor->undo(*job.io,applyNative);
  else if(job.action==Action::Redo)outcome.result=job.editor->redo(*job.io,applyNative);
  else outcome.result=job.editor->stroke(*job.io,job.cx,job.cy,job.radius,job.delta,applyNative);
+ if(outcome.invoked&&outcome.result.status==brush::Status::Ok)try{
+  merged_sync::publish(*job.editor,outcome.result,job.io->l);
+ }catch(...){++merged_sync::counts.refused;}
  if(!outcome.invoked&&outcome.result.status!=brush::Status::RefreshRefused)why=outcome.result.why;
  completed=true;
 }
@@ -181,7 +189,9 @@ static bool install(FILE*f,uintptr_t b){
  if(!VirtualProtect(const_cast<void**>(slot),sizeof(void*),PAGE_READWRITE,&old))return false;
  auto prev=InterlockedCompareExchangePointer(slot,reinterpret_cast<void*>(&frame),reinterpret_cast<void*>(value));
  bool restored=VirtualProtect(const_cast<void**>(slot),sizeof(void*),old,&ignored)!=0;
- return prev==reinterpret_cast<void*>(value)&&restored;
+ const bool ok=prev==reinterpret_cast<void*>(value)&&restored;
+ if(ok)merged_sync::install(f,b); // optional path, never disables verified terrain editing
+ return ok;
 }
 static Outcome run(FILE*f,const Job&next){
  {std::lock_guard<std::mutex> lock(guard);job=next;outcome={};armed=true;completed=false;calls=site_hits=0;why="no frame callback";}
@@ -211,9 +221,9 @@ static DWORD WINAPI run(void*){
  HMODULE pin=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(self),&pin))return 0;
  wchar_t path[MAX_PATH]{};DWORD len=GetModuleFileNameW(self,path,MAX_PATH);
  if(!len||len>=MAX_PATH)return 0;
- auto slash=wcsrchr(path,L'\\');if(!slash||wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrainAlpha14Rev2.log"))return 0;
+ auto slash=wcsrchr(path,L'\\');if(!slash||wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrainAlpha14Rev3.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain Alpha14 Rev2 | brush editor | volatile (nothing is saved)\n");fflush(f);
+ fprintf(f,"Architect Terrain Alpha14 Rev3 | brush editor | volatile (nothing is saved)\n");fflush(f);
  Runtime rt{};
  for(int i=0;i<120&&!rt.base;++i){rt.base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!rt.base)Sleep(1000);}
  if(!rt.base||!verify_build(f,rt.base)){fprintf(f,"STOP unsupported game\n");fclose(f);return 0;}
@@ -247,8 +257,11 @@ static DWORD WINAPI run(void*){
   GameIo io{rt,{},{}};
   const bool world=rt.current(io.l);
   if(world){
-   if(had&&!same(prior,io.l)&&!editor.locked()){editor.reset();fprintf(f,"WORLD changed: history cleared\n");say(L"World reloaded - history cleared");}
+   if(had&&!same(prior,io.l)&&!editor.locked()){merged_sync::reset();editor.reset();fprintf(f,"WORLD changed: history cleared\n");say(L"World reloaded - history cleared");}
    prior=io.l;had=true;
+  }else if(had){
+   uintptr_t sys=0;int state=-1;
+   if(system_read(rt.base,sys,state)&&state!=13){merged_sync::reset();if(!editor.locked())editor.reset();had=false;}
   }
   OverlayFrame frame{};
   if(enabled&&focused&&world){
@@ -280,7 +293,7 @@ static DWORD WINAPI run(void*){
      if(r.status==brush::Status::Ok){
       didEdit=true;
       swprintf_s(message,240,L"%hs: %u points%ls%ls%ls",op,r.vertices,r.clamped?L" | height limit reached":L"",
-       r.purged?L" | reloaded area dropped from history":L"",result.veg.marked?L" | proc veg queued":L"");
+       r.purged?L" | reloaded area dropped from history":L"",merged_sync::installed?L" | vegetation queued":result.veg.marked?L" | proc veg queued":L"");
       messageUntil=GetTickCount64()+4000;
      }else{swprintf_s(message,240,L"%hs refused: %hs",op,r.why);messageUntil=GetTickCount64()+5000;}
      fflush(f);
@@ -301,11 +314,11 @@ static DWORD WINAPI run(void*){
     else swprintf_s(message,240,L"No target (%d). Aim at terrain 3-60 m away",int(st));
    }
   }else if(enabled&&!world)wcscpy_s(message,240,L"World not ready");
-  swprintf_s(frame.title,240,enabled?L"ARCHITECT TERRAIN 14 R2 | R %d m (PgUp/Dn) | %.2f m (Home/End) | undo %u":L"ARCHITECT TERRAIN 14 R2",
+  swprintf_s(frame.title,240,enabled?L"ARCHITECT TERRAIN 14 R3 | R %d m (PgUp/Dn) | %.2f m (Home/End) | undo %u":L"ARCHITECT TERRAIN 14 R3",
    radius,Strengths[strength],unsigned(editor.undo_depth()));
   wcscpy_s(frame.label,240,message);
   if(focused&&(enabled||GetTickCount64()<=messageUntil))overlay.show(window,rect,frame,f);else overlay.hide();
-  fflush(f);Sleep(enabled?40:120);
+  merged_sync::report(f);fflush(f);Sleep(enabled?40:120);
  }
  overlay.hide();fclose(f);return 0;
 }

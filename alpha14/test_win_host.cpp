@@ -120,6 +120,35 @@ int main(){
   CHECK(!blocked.invoked&&blocked.result.status==brush::Status::Refused&&invalidations==n&&copy()==original);
   poke<uintptr_t>(d+0x10,0);
   step(refresh::Action::Stroke,cx-20,cy-20,3,.5);step(refresh::Action::Undo);CHECK(copy()==original);
+  // Rev3: synthetic native state-4 freshly decoded instance buffer. No fake
+  // native unload/stream library calls; exercise the real buffer guard + journal.
+  {
+   merged_sync::base=B;merged_sync::installed=true;
+   const int x=cx-20,y=cy-20,sk=(x/64)*64+y/64;
+   auto r3=step(refresh::Action::Stroke,x,y,4,.5);
+   brush::SectorHeights ss{};CHECK(editor.sector_heights(sk,ss));
+   const double h=merged_core::sample(ss.baseline,ss.base,ss.step,x%64,y%64);
+   const float bx=float(x/16*16),by=float(y/16*16),bz=float(std::floor(h/16)*16);
+   merged_core::Box box{{bx,by,bz},{bx+16,by+16,bz+16}};int key=0;CHECK(merged_core::cell(box,key));
+   auto node=(uintptr_t)zeroed(0x2e0),group=(uintptr_t)zeroed(0x80),data=(uintptr_t)zeroed(16);
+   poke(node,B+merged_sync::NodeVT);poke(node+0x58,B+merged_sync::StreamVT);poke<uint32_t>(node+0x6c,4);
+   poke(node+0x8c,box);poke(node+0xf0,group);poke<uint32_t>(node+0xf8,1);
+   poke(group,data);poke<uint32_t>(group+0x54,1);poke<uint32_t>(group+0x58,1);
+   merged_core::Packed packed{};
+   packed.x=uint16_t(std::lround((x-bx)*merged_core::Units));packed.y=uint16_t(std::lround((y-by)*merged_core::Units));
+   packed.z=uint16_t(std::lround((h-bz)*merged_core::Units));std::memset(packed.rest,0x55,sizeof packed.rest);
+   // Choose a sample with enough headroom in its native cell. For an exact
+   // upper-bound sample shift() correctly refuses; test both outcomes against the guard.
+   uint16_t expected=0;auto mode=merged_core::shift(packed,box,ss,key,expected);
+   CHECK(mode==merged_core::Shift::Moved||mode==merged_core::Shift::OutsideCell);
+   poke(data,packed);merged_sync::after_parse(node);
+   merged_core::Packed out{};CHECK(get(data,out)&&out.x==packed.x&&out.y==packed.y&&out.z==expected&&
+    std::memcmp(out.rest,packed.rest,sizeof out.rest)==0);
+   step(refresh::Action::Undo);CHECK(copy()==original);
+   poke(data,packed);merged_sync::after_parse(node);
+   CHECK(get(data,out)&&std::memcmp(&out,&packed,sizeof out)==0);
+   merged_sync::reset();merged_sync::installed=false;
+  }
   // read-only page: refused without writing
   DWORD was=0;CHECK(VirtualProtect(samples.begin()->second,at::Words*4,PAGE_READONLY,&was));
   CHECK(editor.stroke(io,cx,cy,6,.5).status==brush::Status::Refused&&copy()==original);

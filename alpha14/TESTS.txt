@@ -1,8 +1,15 @@
-Alpha14 Rev2:
-- Portable test_brush (g++ C++17 -O1 -fsanitize=address,undefined): PASS.
-- Existing brush, seams, undo/redo, failed stores, material preservation.
-- New refresh refusal: exact rollback, history preservation, lock on failed rollback.
-- Procedural vector bounds and local AABB checks: PASS.
-- 13 new byte anchors checked against original WHGame.dll: PASS.
-- Windows compiler and real game not available here. Fake-game integration
-  source updated for main-frame transaction and proc flag test, runs in CI.
+Rev2 game log (provided): 83 native calls, 12 raises, 17 lowers, 41 undo,
+13 redo. e_ProcVegetation=0, e_MergedMeshes=1, e_Vegetation=1 (all operations).
+Rev3 offline:
+- test_brush g++ C++17 -O1 -fsanitize=address,undefined: PASS.
+- test_merged g++ C++17 -O1 -fsanitize=address,undefined: PASS.
+  Packed codec, absolute shift, native triangle interpolation, raise/lower/
+  undo, local versus distant instances, cell edge and out-of-range rejection.
+- LeakSanitizer disabled because execution environment is under ptrace;
+  AddressSanitizer and UndefinedBehaviorSanitizer enabled.
+- verify_rev2.py: 13 anchors PASS; verify_rev3.py: 15 anchors,
+  3 virtual slots and 3 float constants PASS, on provided WHGame(7).dll.
+- New Windows glue host-only syntax check with API declarations: PASS (not MSVC).
+- MSVC build / Windows fake integration / real game: not executed here.
+  Windows integration extends the Rev2 host with a fresh state-4 instance
+  buffer and actual post-parser write / Undo checks; CI runs it.
