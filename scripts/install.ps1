@@ -1,6 +1,7 @@
 param(
   [string]$Asi,
   [switch]$DisableTpvCamera,
+  [switch]$UseBundledBuilder,
   [string]$GameBin = 'D:\Kingdom Come Deliverance II\Bin\Win64MasterMasterSteamPGO'
 )
 $ErrorActionPreference = 'Stop'
@@ -10,27 +11,32 @@ $expectedDll = 'B5C529279C73950B5F53A30B5554F94EBE176A5A551823BFDFD6FD74425148A2
 if ((Get-FileHash -LiteralPath (Join-Path $GameBin 'WHGame.dll') -Algorithm SHA256).Hash -ne $expectedDll) { throw 'Unsupported WHGame.dll hash; no ASI changed.' }
 if (!$Asi) {
   $root = Split-Path -Parent $PSScriptRoot
-  $items = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter 'ArchitectTerrainAlpha17.asi')
-  if ($items.Count -ne 1) { throw 'Specify -Asi with the path to ArchitectTerrainAlpha17.asi.' }
+  $items = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter 'ArchitectTerrainAlpha18.asi')
+  if ($items.Count -ne 1) { throw 'Specify -Asi with the path to ArchitectTerrainAlpha18.asi.' }
   $Asi = $items[0].FullName
 }
 if (!(Test-Path -LiteralPath $Asi -PathType Leaf)) { throw "ASI not found: $Asi" }
-if ([IO.Path]::GetFileName($Asi) -ne 'ArchitectTerrainAlpha17.asi') { throw 'Wrong ASI name; expected Alpha17.' }
+if ([IO.Path]::GetFileName($Asi) -ne 'ArchitectTerrainAlpha18.asi') { throw 'Wrong ASI name; expected Alpha18.' }
 $bytes = [IO.File]::ReadAllBytes($Asi)
 if ($bytes.Length -lt 4096 -or $bytes[0] -ne 77 -or $bytes[1] -ne 90) { throw 'Invalid PE.' }
 $pe = [BitConverter]::ToInt32($bytes,60)
 if ($pe -lt 64 -or $pe -gt ($bytes.Length-24) -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664) { throw 'Expected a Windows x64 ASI.' }
 $stamp = (Get-Date -Format yyyyMMddHHmmss) + '.' + [guid]::NewGuid().ToString('N').Substring(0,8)
-$backup = Join-Path $GameBin ("ArchitectAlpha17-backup." + $stamp)
+$backup = Join-Path $GameBin ("ArchitectAlpha18-backup." + $stamp)
 New-Item -ItemType Directory -Path $backup | Out-Null
-$target = Join-Path $GameBin 'ArchitectTerrainAlpha17.asi'
-$staged = Join-Path $GameBin ("ArchitectTerrainAlpha17.staging." + $stamp)
+$target = Join-Path $GameBin 'ArchitectTerrainAlpha18.asi'
+$staged = Join-Path $GameBin ("ArchitectTerrainAlpha18.staging." + $stamp)
 $files = @(Get-ChildItem -LiteralPath $GameBin -File -Filter 'ArchitectTerrain*.asi' | Where-Object { $_.Name -ne 'ArchitectTerrain.asi' })
 $tpv = Join-Path $GameBin 'KCD2_TPVCamera.asi'
 if (Test-Path -LiteralPath $tpv -PathType Leaf) {
   if ($DisableTpvCamera) { $files += (Get-Item -LiteralPath $tpv) }
-  else { Write-Warning 'TPV Camera is active. Alpha17 freecam will refuse; rerun installer with -DisableTpvCamera or disable TPV manually.' }
+  else { Write-Warning 'TPV Camera is active. Alpha18 freecam will refuse; rerun installer with -DisableTpvCamera or disable TPV manually.' }
 }
+. (Join-Path $PSScriptRoot 'patch_builder.ps1')
+$builder = New-ArchitectBuilderStage -GameBin $GameBin -StageTag $stamp -UseBundledBuilder:$UseBundledBuilder
+$pakBackup = Join-Path $backup 'architect.pak.original'
+$pakInstalled = $false
+$newModFiles = @()
 $moved = @()
 try {
   Copy-Item -LiteralPath $Asi -Destination $staged
@@ -39,8 +45,34 @@ try {
     Move-Item -LiteralPath $file.FullName -Destination (Join-Path $backup ($file.Name + ".disabled"))
     $moved += $file.Name
   }
+  if ($builder.Original) {
+    [IO.File]::Replace($builder.Stage,$builder.Destination,$pakBackup)
+  } else {
+    Move-Item -LiteralPath $builder.Stage -Destination $builder.Destination
+  }
+  $pakInstalled = $true
+  if (!$builder.Original) {
+    foreach ($name in @('mod.manifest','mod.cfg')) {
+      $destFile=Join-Path $builder.Mod $name
+      if (!(Test-Path -LiteralPath $destFile)) {
+        Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) ("construction\backend\"+$name)) -Destination $destFile
+        $newModFiles += $destFile
+      }
+    }
+  }
+  if ((Get-FileHash -LiteralPath $builder.Destination).Hash -ne $builder.Hash){throw 'Installed PAK hash mismatch'}
+  @{destination=$builder.Destination;original=$builder.Original;installedHash=$builder.Hash;newFiles=@($newModFiles)} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $backup 'builder-install.json') -Encoding UTF8
   Move-Item -LiteralPath $staged -Destination $target
 } catch {
+  if ($pakInstalled) {
+    if ($builder.Original -and (Test-Path -LiteralPath $pakBackup)) {
+      [IO.File]::Copy($pakBackup,$builder.Destination,$true)
+    } elseif (!$builder.Original -and (Test-Path -LiteralPath $builder.Destination)) {
+      Remove-Item -LiteralPath $builder.Destination -Force
+    }
+    foreach ($f in $newModFiles){if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f -Force}}
+  }
+  if (Test-Path -LiteralPath $builder.Stage) {Remove-Item -LiteralPath $builder.Stage -Force}
   if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged }
   foreach ($name in $moved) {
     $from = Join-Path $backup ($name + ".disabled")
@@ -49,7 +81,7 @@ try {
   }
   throw
 }
-Write-Host "ALPHA17 INSTALLED" -ForegroundColor Green
+Write-Host "ALPHA18 INSTALLED" -ForegroundColor Green
 Write-Host "Previous ASIs saved in $backup"
-Write-Host 'ArchitectTerrain.asi / ArchitectGrass.asi untouched.'
+Write-Host 'ArchitectTerrain.asi / ArchitectGrass.asi and terrain profiles untouched. Builder PAK patched.'
 Get-ChildItem -LiteralPath $GameBin -File -Filter '*.asi' | Select-Object Name

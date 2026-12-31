@@ -1,0 +1,106 @@
+-- Actual shipped 1.4 Lua backend + Alpha18 extension with mocked CryEngine/Mercenaries.
+local dir=arg[1] or "construction"
+local entities,store,vars={}, {}, {}
+local nextId,failSpawn,failStore,aimId=0,false,false,nil
+local messages={}
+math.atan2=math.atan2 or function(y,x) return math.atan(y,x) end
+ent_terrain=1;ent_static=2
+local function newEntity()
+ nextId=nextId+1
+ local e={id=nextId}
+ function e:SetPos(p) self.pos=p end
+ function e:SetAngles(a) self.a=a end
+ function e:GetLocalBBox() return {x=-.5,y=-.5,z=-.5},{x=.5,y=.5,z=.5} end
+ function e:DrawSlot(slot,value) self.draw=value end
+ function e:RenderShadow() end
+ function e:SetViewDistRatio() end
+ entities[e.id]=e;return e
+end
+System={
+ LogAlways=function(s) messages[#messages+1]=s end,
+ AddCCommand=function() end, DrawText=function() end,
+ GetEntity=function(id) return entities[id] end,
+ RemoveEntity=function(id) entities[id]=nil end,
+ SpawnEntity=function(x) if failSpawn then return nil end; return newEntity() end,
+ GetCVar=function(k) return vars[k] end,
+ SetCVar=function(k,v) vars[k]=tonumber(v) end,
+}
+Script={SetTimerForFunction=function() return 1 end,KillTimer=function() end}
+UIAction={RegisterEventSystemListener=function()end}
+ActionMapManager={EnableActionMap=function()end}
+player={id=1,GetWorldPos=function() return {x=100,y=100,z=20} end}
+Physics={RayWorldIntersection=function(p,d,n,flags,skip1,skip2,out)
+ if flags==1 then out[1]={pos={x=p.x,y=p.y,z=20}};return 1 end
+ if aimId then out[1]={entity=entities[aimId]};return 1 end
+ return 0
+end}
+mercenaries={CampHouseWallCollider="crate",HandlePlacementAction=function()end,
+ PatrolLocationRouteSet=function() return {key="PatrolRoutesTrosky"} end,
+ LoadString=function(self,tag) return store[tag] end,
+ SaveString=function(self,tag,value)
+  if failStore and tag=="ArchitectAlpha18_trosecko" then return end
+  store[tag]=value
+ end,
+ SpawnHousePart=function(self,path,p,x,y,z,scale,name,ids)
+  if failSpawn then return nil end
+  local e=newEntity();e.pos=p;e.a=z;ids[#ids+1]=e.id;return e
+ end,
+ GhostBuild=function(self,parts) self.GhostParts={};for i=1,#parts do self.GhostParts[i]={ent=newEntity()} end end,
+ GhostSetValid=function(self,v) self.valid=v end,
+ EndPlacement=function(self) self.ActivePlacement=nil;for _,g in ipairs(self.GhostParts or {}) do entities[g.ent.id]=nil end;self.GhostParts={} end,
+}
+dofile(dir.."/backend/architect.lua")
+dofile(dir.."/alpha18.lua")
+local A,B=Architect,Architect18
+local function check(x,msg) assert(x,msg or (messages[#messages] or "check")) end
+local function num(t) local n=0;for _ in pairs(t) do n=n+1 end;return n end
+local function rows() return #B.rows end
+A:restore();check(A.ready)
+B:load();check(B.loaded and rows()==0)
+-- realistic baked house selection, generated physics via old 1.4 implementation.
+check(B:start());local i=B.index
+check(A.catalog[i][1]=="house_1s_2r_a")
+check(B:place({x=111,y=120,z=20}));check(rows()==1)
+local first=B.rows[1];local count=num(first.owned);check(#first.hidden>0 and count>20)
+local disk=store[B.tag];check(disk:find("^AT18SC1;"))
+local oldids={};for id in pairs(first.owned) do oldids[#oldids+1]=id end
+check(B:history(false) and rows()==0)
+for _,id in ipairs(oldids) do check(entities[id]==nil) end
+check(B:history(true) and rows()==1)
+check(B.rows[1].uid==first.uid and num(B.rows[1].owned)==count)
+-- Move selection based on owned ray target, rotating and moving rebuilds colliders.
+aimId=next(B.rows[1].owned)
+check(B:command({op=8,panel=0,px=100000,py=100000,pz=25000,dx=1000000,dy=0,dz=0}))
+check(B:command({op=5,panel=0,arg=1}));check(B:place({x=130,y=125,z=20}))
+check(B.rows[1].x==130 and B.rows[1].a>0)
+check(B:history(false) and B.rows[1].x==111);check(B:history(true) and B.rows[1].x==130)
+aimId=next(B.rows[1].owned);check(B:command({op=9,panel=0,px=100000,py=100000,pz=25000,dx=1000000,dy=0,dz=0}))
+check(rows()==0);check(B:history(false) and rows()==1)
+-- Failure must retain original scene and original on-disk string.
+local saved=store[B.tag];local old=B.rows[1]
+failStore=true;check(not B:commit({{uid=old.uid,i=old.i,x=old.x,y=old.y,z=old.z,a=old.a}},{}))
+check(rows()==1 and store[B.tag]==saved and B:live(old));failStore=false
+-- Search and choose a fence; line is grouped in one undo.
+B.query="fence_4rod_01";B.cursor=1;B:search();check(#B.matches>0)
+check(B:command({op=16,panel=1}));check(A.catalog[B.index][4]=="Fences")
+check(B:command({op=7,panel=0}));check(B:place({x=150,y=150,z=20}));check(B:place({x=158,y=150,z=20}));check(rows()==5)
+check(B:history(false) and rows()==1);check(B:history(true) and rows()==5)
+-- grid and ray ground; unsupported ray target is refused.
+B.grid=1;local t=B:target({valid=1,x=151300,y=152700,z=20000})
+check(t.x==151 and t.y==153 and t.z==20);check(not B:target({valid=0}))
+-- Save/reload, no duplicate, original legacy storage unchanged.
+local scene=store[B.tag];check(store["ArchitectAlpha_trosecko"]==nil)
+for _,r in ipairs(B.rows) do B:remove(r) end
+B:stop();B.rows={};B.loaded=false;B.locked=false;B:load()
+check(B.loaded and rows()==5 and store[B.tag]==scene)
+-- Capture session/sequence and stale heartbeat gate.
+for _,k in ipairs({"active","session","tick","seq","op","arg","x","y","z","px","py","pz","dx","dy","dz","valid","panel","ack","ready","result"}) do vars["at18_"..k]=0 end
+vars.at18_active=1;vars.at18_session=7;vars.at18_tick=1;vars.at18_seq=4
+B:poll();check(B.active and vars.at18_ready==7 and vars.at18_ack==4)
+vars.at18_op=1;vars.at18_valid=1;vars.at18_x=180000;vars.at18_y=180000;vars.at18_z=20000
+vars.at18_seq=5;vars.at18_tick=2;B:poll();check(rows()==6 and vars.at18_ack==5)
+vars.at18_tick=3;B:poll();check(rows()==6)
+for i=1,6 do B:poll() end;check(not B.active and vars.at18_ready==0)
+-- Corrupt scene refuses writes and restore, without deleting saved data.
+B.rows={};B.loaded=false;B.locked=false;store[B.tag]="AT18SC1;bad";B:load();check(B.locked and not B.loaded and store[B.tag]=="AT18SC1;bad")
+print("PASS: actual 1.4 Lua backend, house proxy count="..count..", placement/move/delete, grouped fence undo/redo, save backup/rollback, grid/search, replay, session ACK/dedup/expiry, corruption")

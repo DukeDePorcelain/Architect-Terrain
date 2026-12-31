@@ -1,0 +1,44 @@
+ALPHA18 OFFLINE EVIDENCE AND TESTS
+Base Alpha17 source archive hash in BASELINE_ALPHA17_SHA256.txt.
+Real supplied WHGame.dll SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2.
+Read old 1.0.1 sources, 1.3.0/1.3.1/1.3.3 proxy diagnostics, 1.4 Estate Lua
+and C# parser, 1.5 door variant and older 0.6 backend archives. Bundled
+backend is the user's supplied 1.4 Estate template Lua + HUD entity scripts
+and earlier mod manifest; no game models copied into release.
+
+STATIC: CXConsole RTTI primary vtable 0x3dce830, slot3 RegisterInt 0xb9baa4,
+slot23 GetCVar 0x9df788; integer CVar RTTI primary vtable 0x3a7e638,
+slots2/3 0x1a723b0/0x1a73610 read +0x48. Register at 0xb9bb43 installs
+same vtable and writes +0x48. System vtable 0x3dc1888 slot79 0x9ae640
+reads [sys+0x20]+0xa8. Native bridge validates live pointers, slot targets,
+signatures and exact runtime version; actual console registration in game
+not yet exercised. Seven existing CGF physics slots reverified but deliberately
+not invoked: full native proxy loading is not confirmed.
+CGF SHA256 9584f5601125732160d192fe72b1fa8d536c3f9301428eeebd4fd288785d6074.
+Read-only audit: 36 linked, 21 axis-aligned boxes, 10 qualifying walls, 1 floor.
+All 21 deployed fallback boxes match raw supplied CGF within 0.00003;
+15 other proxies not covered. Uses prior actual physical entity-box approach
+only, no new geometry copy or collision attachment. Other assets remain TEST.
+
+EXECUTED Linux GCC C++17:
+PASS test_brush, test_merged, test_refresh_queue, test_tools, test_profile,
+test_flight, test_flight_bridge (existing tests).
+PASS test_construction: session, target quantization, frozen target,
+one in-flight packet, ACK, timeout, no retry.
+PASS test_construction_bridge: actual bridge header with fake console/OS,
+register, identity check, ACK, timeout, capture loss and vtable refusal.
+PASS Lua actual bundled 1.4 source + new extension with mocked CryEngine
+and Mercenaries: house spawn/fallback, move/delete/undo/redo, actual legacy
+box tile code, grouped fence line, grid/ray, text search, storage backup/
+rollback, reload, stale heartbeat/duplicate sequence and corruption.
+64 total fake entity handles in the house mock (not a game measurement).
+PASS texluac syntax on appended actual 1.4 and 1.5 scripts.
+PASS verify_alpha17.py, verify_alpha18.py, audit_cgf.py on user files.
+Verified unchanged byte-for-byte from Alpha17: labstream, brush/terrain
+core, profile codec/IO, merged/procedural grass, refresh queue, flight_core,
+flight_win, profile.ps1. Modified only UI/render scheduling, new bridge
+and construction Lua, scripts/workflow; separate building storage.
+
+NOT EXECUTED: Windows compiler, Powershell installer or real KCD2 Alpha18.
+GitHub Actions: portable tests, Lua mock regression, existing fake Windows
+host integration, PowerShell temporary PAK staging test, MSVC actual ASI. No Windows binaries bundled in source.

@@ -1,0 +1,460 @@
+-- Architect Alpha18: append to the user's existing 1.4/1.5 builder Lua.
+-- All entities are spawned through the already available Mercenaries backend.
+-- No new native physics calls; original terrain profile and legacy buildings unchanged.
+-- ARCHITECT_ALPHA18_BRIDGE_V1
+do
+local A=assert(Architect,"Architect backend absent")
+local B={rows={},undo={},redo={},session=0,lastTick=-1,quiet=0,seen=0,active=false,
+  grid=1,offset=0,yaw=0,query="",cursor=1,index=1,nextId=1,loaded=false,locked=false}
+Architect18=B
+local MAX=150
+local MAX_HISTORY=64
+local function log(s) System.LogAlways("[Architect18] "..tostring(s)); B.note=tostring(s) end
+local function cv(k) local ok,v=pcall(System.GetCVar,"at18_"..k); return ok and tonumber(v) or nil end
+local function set(k,v) pcall(System.SetCVar,"at18_"..k,tostring(v)) end
+local function finite(n) return type(n)=="number" and n==n and math.abs(n)<100000 end
+local function pos(x,y,z) return {x=x,y=y,z=z} end
+local function clone(r) return {uid=r.uid,i=r.i,x=r.x,y=r.y,z=r.z,a=r.a} end
+local function eq(a,b) return a and b and a.uid==b.uid and a.i==b.i and a.x==b.x and a.y==b.y and a.z==b.z and a.a==b.a end
+local function modelok(i)
+ local c=A.catalog[i]
+ if not c or c[5] or type(c[1])~="string" or type(c[2])~="string" then return false end
+ -- Reject bare house shells and unqualified assemblies. Use existing physical
+ -- Homestead kits and Estate box-collision path, other static props are TEST.
+ if c[6]=="building12" then return c[4]=="Estate Houses" or c[4]=="Estate Utility" end
+ if c[4]=="Houses" or c[4]=="Complete Houses TEST" or c[4]=="Complete Workshops TEST" or c[4]=="Legacy" then return false end
+ return c[6]~=nil or c[4]=="Fences" or c[4]=="Wells" or c[4]=="Furniture" or c[4]=="Interior" or c[4]=="Yard" or c[4]=="Farm" or c[4]=="Garden" or c[4]=="Paths" or c[4]=="Trees"
+end
+local function signature(i)
+ local c=A.catalog[i]; if not c then return 0 end
+ local s=table.concat({tostring(c[1]),tostring(c[2]),tostring(c[3]),tostring(c[6])},"|")
+ local h=1
+ for j=1,#s do h=(h*131+s:byte(j))%2147483647 end
+ for _,p in ipairs((A.buildingParts or {})[i] or {}) do
+  for _,v in ipairs(p) do local q=tostring(v);for j=1,#q do h=(h*131+q:byte(j))%2147483647 end end
+ end
+ return h
+end
+local function cost(r)
+ if r.owned then local n=0;for _ in pairs(r.owned) do n=n+1 end;return n end
+ local c=A.catalog[r.i] or {}; local p=(A.buildingParts or {})[r.i]
+ if p then return #p+200 end
+ if c[6]=="home" or c[6]=="empty" then return 150 end
+ if c[6]=="wall" or c[6]=="short" then return 24 end
+ if c[6]=="well" or c[6]=="fence" or c[6]=="bed" then return 16 end
+ return 1
+end
+local function valid(r)
+ return type(r.uid)=="number" and r.uid>=1 and r.uid<=1000000000 and r.uid%1==0 and
+ modelok(r.i) and finite(r.x) and finite(r.y) and finite(r.z) and finite(r.a) and
+ r.x>=0 and r.x<4096 and r.y>=0 and r.y<4096 and r.z>-500 and r.z<2000 and math.abs(r.a)<=7
+end
+local function serialize(rows)
+ local out={"AT18SC1"}
+ for _,r in ipairs(rows) do assert(valid(r),"invalid record")
+  out[#out+1]=string.format("%d,%d,%.5f,%.5f,%.5f,%.6f,%d",r.uid,r.i,r.x,r.y,r.z,r.a,signature(r.i))
+ end
+ return table.concat(out,";")
+end
+local function decode(s)
+ if s==nil or s=="" or s=="-" then return {},1 end
+ if type(s)~="string" or #s>65536 or s:sub(1,7)~="AT18SC1" then return nil end
+ if s=="AT18SC1" then return {},1 end
+ if s:sub(8,8)~=";" or s:sub(-1)==";" or s:find(";;",1,true) then return nil end
+ local out,ids,max={}, {},0
+ for token in s:sub(9):gmatch("[^;]+") do
+  local uid,i,x,y,z,a,h=token:match("^(%d+),(%d+),([%d%.%-]+),([%d%.%-]+),([%d%.%-]+),([%d%.%-]+),(%d+)$")
+  local r={uid=tonumber(uid),i=tonumber(i),x=tonumber(x),y=tonumber(y),z=tonumber(z),a=tonumber(a)}
+  if not valid(r) or signature(r.i)~=tonumber(h) or ids[r.uid] or #out>=MAX then return nil end
+  ids[r.uid]=true;max=math.max(max,r.uid);out[#out+1]=r
+ end
+ return out,max+1
+end
+local function getstore(tag)
+ local ok,s=pcall(function() return mercenaries:LoadString(tag) end)
+ if not ok then return false end
+ if s==nil or s=="" or s=="-" then return true,"AT18SC1" end
+ return type(s)=="string",s
+end
+local function putstore(tag,s)
+ local ok=pcall(function() assert(not mercenaries.UninstallScrubbed,"storage disabled");mercenaries:SaveString(tag,s) end)
+ local good,t=getstore(tag)
+ return ok and good and t==s
+end
+function B:save(rows)
+ local new=serialize(rows)
+ local ok,old=getstore(self.tag)
+ if not ok or old~=self.disk then self.locked=true;log("SAVE external change; locked");return false end
+ if new==old then return true end
+ if not putstore(self.tag.."_backup",old) then log("SAVE backup refused");return false end
+ if not putstore(self.tag,new) then
+  if not putstore(self.tag,old) then self.locked=true;log("SAVE recovery ambiguous; locked") else log("SAVE failed; old scene restored") end
+  return false
+ end
+ self.disk=new;log("SAVE ok rows="..#rows);return true
+end
+local function entities(r)
+ local ids={}
+ if r.id then ids[#ids+1]=r.id end
+ for _,id in ipairs(r.ids or {}) do ids[#ids+1]=id end
+ return ids
+end
+function B:own(r)
+ r.owned={}
+ local ids=entities(r);local complete=#ids>0
+ for _,id in ipairs(ids) do
+  local e=System.GetEntity(id)
+  if e then r.owned[id]=e else complete=false end
+ end
+ return complete and next(r.owned)~=nil
+end
+function B:live(r)
+ if not r.owned or not next(r.owned) then return false end
+ for id,e in pairs(r.owned) do if System.GetEntity(id)~=e then return false end end
+ return true
+end
+function B:remove(r)
+ local ok=true
+ for id,e in pairs(r.owned or {}) do
+  local current=System.GetEntity(id)
+  if current==e then
+   local removed=pcall(System.RemoveEntity,id)
+   if not removed or System.GetEntity(id)==e then ok=false end
+  elseif current~=nil then ok=false end -- never remove a reused ID
+ end
+ if not ok then self.locked=true;log("REMOVE identity/lifetime failure; locked") end
+ return ok
+end
+function B:spawn(r,staged)
+ local legacy=A.records
+ local all={}
+ for _,list in ipairs({legacy,self.rows,staged or {}}) do for _,v in ipairs(list) do all[#all+1]=v end end
+ local budget=cost(r);for _,v in ipairs(all) do budget=budget+cost(v) end
+ if budget>1200 then log("Entity budget exceeded");return false end
+ A.records=all
+ local ok,res=pcall(A.spawn,A,r)
+ A.records=legacy
+ local owned=self:own(r)
+ if not ok or not res or not owned then
+  self:remove(r)
+  if not ok then self.locked=true;log("SPAWN exception; locked: "..tostring(res)) else log("SPAWN refused") end
+  return false
+ end
+ -- The existing Estate backend only succeeds when all physical box entities
+ -- were created. Do not silently accept a visual-only shell.
+ if A.catalog[r.i][6]=="building12" and #(r.hidden or {})==0 then self:remove(r);log("No Estate colliders; refused");return false end
+ log("SPAWN uid="..r.uid.." item="..r.i.." entities="..#entities(r).." proxy="..#(r.hidden or {}))
+ return true
+end
+function B:load()
+ if self.loaded or self.locked or not A.ready or not player or not mercenaries or not mercenaries.LoadString then return end
+ local level=A:level()
+ if level~="trosecko" and level~="kutnohorsko" then return end
+ self.map=level;self.tag="ArchitectAlpha18_"..level
+ local ok,s=getstore(self.tag);if not ok then self.locked=true;log("LOAD refused");return end
+ local rows,nextId=decode(s)
+ if not rows then self.locked=true;log("LOAD corrupt or catalog changed; no entities spawned");return end
+ self.disk=s; self.nextId=nextId
+ local staged={}
+ for _,v in ipairs(rows) do
+  if not self:spawn(v,staged) then
+   for _,r in ipairs(staged) do self:remove(r) end
+   self.locked=true;log("RESTORE rolled back; data retained");return
+  end
+  staged[#staged+1]=v
+ end
+ self.rows=staged;self.loaded=true;self.legacyRecords=A.records;log("RESTORE ok map="..level.." rows="..#staged)
+end
+-- One transaction = exact removed records + exact new record descriptors.
+-- Spawn before touching storage or removing prior entities; undo uses inverse.
+function B:transaction(before,after)
+ if not self.loaded or self.locked or A:level()~=self.map then return false end
+ local remove,keep,ids={},{},{}
+ for _,r in ipairs(self.rows) do ids[r.uid]=r end
+ for _,r in ipairs(before) do
+  local old=ids[r.uid]
+  if not eq(old,r) or not self:live(old) or remove[r.uid] then log("Target changed; refused");return false end
+  remove[r.uid]=old
+ end
+ for _,r in ipairs(self.rows) do if not remove[r.uid] then keep[#keep+1]=r end end
+ if #keep+#after>MAX then log("Building limit reached");return false end
+ local staged={}
+ for _,d in ipairs(after) do
+  local r=clone(d)
+  if not valid(r) or (ids[r.uid] and not remove[r.uid]) then
+   for _,v in ipairs(staged) do self:remove(v) end;log("Invalid replacement");return false
+  end
+  for _,v in ipairs(staged) do if v.uid==r.uid then for _,w in ipairs(staged) do self:remove(w) end;return false end end
+  if not self:spawn(r,staged) then for _,v in ipairs(staged) do self:remove(v) end;return false end
+  staged[#staged+1]=r
+ end
+ for _,r in ipairs(staged) do keep[#keep+1]=r end
+ if not self:save(keep) then for _,r in ipairs(staged) do self:remove(r) end;return false end
+ self.rows=keep
+ for _,r in pairs(remove) do self:remove(r) end
+ return not self.locked
+end
+function B:commit(before,after)
+ if not self:transaction(before,after) then return false end
+ self.undo[#self.undo+1]={before=before,after=after}
+ if #self.undo>MAX_HISTORY then table.remove(self.undo,1) end
+ self.redo={};return true
+end
+function B:history(redo)
+ local from,to=redo and self.redo or self.undo,redo and self.undo or self.redo
+ local t=from[#from];if not t then log("History empty");return false end
+ local ok=self:transaction(redo and t.before or t.after,redo and t.after or t.before)
+ if ok then table.remove(from);to[#to+1]=t end
+ return ok
+end
+local function catalog()
+ local out={}
+ for i,c in ipairs(A.catalog) do if modelok(i) then out[#out+1]=i end end
+ return out
+end
+function B:search()
+ self.matches={}
+ for _,i in ipairs(self.catalog) do local c=A.catalog[i]
+  if (c[1].." "..c[4].." "..c[2]):lower():find(self.query,1,true) then self.matches[#self.matches+1]=i end
+ end
+ self.cursor=math.max(1,math.min(self.cursor,#self.matches))
+end
+function B:select(i)
+ if not modelok(i) then return false end
+ self.index=i;self.yaw=0;self.offset=0;self.anchor=nil;self.moving=nil;self.line=false;self.ghostKey=nil
+ log("SELECT "..i.." "..A.catalog[i][1]);return true
+end
+function B:step(d)
+ for j,i in ipairs(self.catalog) do if i==self.index then return self:select(self.catalog[(j-1+d)%#self.catalog+1]) end end
+end
+function B:stop()
+ local wasActive=self.active
+ if self.active then
+  self.active=false;
+  if A.spec==self.spec then pcall(A.stop,A) end
+  A.nativeActive=false
+  self.spec=nil;self.ghostKey=nil;self.anchor=nil;self.moving=nil;self.line=false
+  log("Editor closed")
+ end
+ if wasActive then set("ready",0) end
+end
+function B:start()
+ if not self.loaded or self.locked or not player or not mercenaries or mercenaries.ActivePlacement or mercenaries.WallBuildActive or (mercenaries.BL and mercenaries.BL.placing) then return false end
+ self.catalog=catalog();if #self.catalog==0 then return false end
+ self.query="";self.cursor=1;self:search()
+ local preferred
+ for _,i in ipairs(self.catalog) do if A.catalog[i][6]=="building12" and A.catalog[i][1]=="house_1s_2r_a" then preferred=i;break end end
+ self:select(preferred or self.catalog[1])
+ self.active=true;A.nativeActive=true
+ A:installInputGuard()
+ self.spec={info={already="Architect18",cancelled="",raised="",aim="",blocked="",limit=""},atMax=function() return false end,
+   confirm=function() end,onCancel=function() B:stop() end}
+ A.spec=self.spec;mercenaries.ActivePlacement=self.spec
+ A:ensureHUD()
+ if not A.hudId then self:stop();log("HUD missing; construction refused");return false end
+ log("Editor ready, catalog="..#self.catalog);return true
+end
+local function ray(p,d,n,flags,ghost)
+ local hits={}
+ local ignore=ghost and mercenaries.GhostParts and mercenaries.GhostParts[1] and mercenaries.GhostParts[1].ent
+ -- Ghost is the old nonphysical preview; pass its ID as secondary skip when available.
+ local ok,count=pcall(Physics.RayWorldIntersection,p,d,n,flags,player.id,ignore and ignore.id or nil,hits)
+ if ok and type(count)=="number" and count>0 then return hits[1] end
+end
+local function ground(p)
+ local h=ray(pos(p.x,p.y,p.z+12),pos(0,0,-40),1,ent_terrain or 1)
+ if h and h.pos and finite(h.pos.z) then return h.pos.z end
+end
+local function snap(p,step)
+ if step==0 then return p end
+ return pos(math.floor(p.x/step+.5)*step,math.floor(p.y/step+.5)*step,p.z)
+end
+function B:target(w)
+ if w.valid~=1 then return nil end
+ local p=snap(pos(w.x/1000,w.y/1000,w.z/1000),self.grid)
+ local z=ground(p);if not z or math.abs(z-p.z)>5 then return nil end
+ p.z=z;return p
+end
+function B:aim(w)
+ local h=ray(pos(w.px/1000,w.py/1000,w.pz/1000),pos(w.dx/1000000*60,w.dy/1000000*60,w.dz/1000000*60),1,7,true)
+ local e=h and h.entity
+ local id=type(e)=="table" and e.id or e
+ if id then for _,r in ipairs(self.rows) do if r.owned and r.owned[id] and self:live(r) then return r end end end
+end
+local function norm(a) return (a+math.pi)%(2*math.pi)-math.pi end
+function B:poses(p)
+ local c=A.catalog[self.index];if not c or not p then return {} end
+ if self.line and self.anchor then
+  -- Use the measured ghost bbox axis/length from the old builder. Each segment
+  -- is individually snapped to terrain; fail the entire line on an unknown height.
+  local dx,dy=p.x-self.anchor.x,p.y-self.anchor.y
+  local len=math.sqrt(dx*dx+dy*dy)
+  A.index=self.index;A.lineGap=0
+  local geo=A:lineGeometry(mercenaries,c)
+  local step=geo and geo.length or 2
+  if c[6]=="short" then step=1 elseif c[6]=="wall" then step=2 end
+  if not finite(step) or step<.15 or len<step*.85 or len>step*24 then return {} end
+  local n=math.min(24,math.floor(len/step+.00001));if n<1 then return {} end
+  local a=norm(math.atan2(dy,dx)-(geo and geo.axis or 0)+self.yaw)
+  local out={}
+  for j=1,n do
+   local t=(j-.5)*step/len
+   local x,y=self.anchor.x+dx*t,self.anchor.y+dy*t
+   if geo and geo.length then x=x-geo.cx*math.cos(a)+geo.cy*math.sin(a);y=y-geo.cx*math.sin(a)-geo.cy*math.cos(a) end
+   local z=ground(pos(x,y,self.anchor.z+(p.z-self.anchor.z)*t));if not z then return {} end
+   out[#out+1]={i=self.index,x=x,y=y,z=z+(c[3] or 0)+self.offset,a=a}
+  end
+  return out
+ end
+ return {{i=self.index,x=p.x,y=p.y,z=p.z+(c[3] or 0)+self.offset,a=norm(self.yaw)}}
+end
+function B:preview(p,panel)
+ if not self.active or not A:isBuilding() then return false end
+ local m=mercenaries;local c=A.catalog[self.index];local poses=not panel and self:poses(p) or {}
+ -- Reuse one nonphysical ghost part for single placement; multiple for line.
+ local key=tostring(self.index)..":"..#poses
+ if #poses==0 then m:GhostSetValid(false);for _,g in ipairs(m.GhostParts or {}) do if g.ent then pcall(g.ent.DrawSlot,g.ent,0,0) end end;return false end
+ if self.ghostKey~=key then
+  local parts={};for j=1,#poses do parts[j]={model=c[2],x=0,y=0,z=0} end
+  m:GhostBuild(parts);self.ghostKey=key
+ end
+ for j,r in ipairs(poses) do
+  local g=m.GhostParts and m.GhostParts[j];if not(g and g.ent) then self.ghostKey=nil;return false end
+  if g.ent.DrawSlot then g.ent:DrawSlot(0,1) end
+  g.ent:SetPos(pos(r.x,r.y,r.z));g.ent:SetAngles(pos(0,0,r.a))
+ end
+ m:GhostSetValid(true);return true
+end
+local function round(v,n) return tonumber(string.format(n,v)) end
+function B:place(p)
+ if not p then log("No verified ground target");return false end
+ if self.line and not self.anchor then self.anchor=p;log("Fence start set");return true end
+ local rows=self:poses(p);if #rows==0 or #self.rows+#rows>MAX then return false end
+ local before={}
+ local playerPos=player and player:GetWorldPos()
+ if not playerPos then return false end
+ for j,r in ipairs(rows) do
+  local c=A.catalog[r.i];local safety=(c[6]=="building12" or c[6]=="home" or c[6]=="empty") and 10 or 3
+  if (r.x-playerPos.x)^2+(r.y-playerPos.y)^2<safety*safety then log("Too close to player");return false end
+  r.uid=self.moving and self.moving.uid or self.nextId+j-1
+  r.x=round(r.x,"%.5f");r.y=round(r.y,"%.5f");r.z=round(r.z,"%.5f");r.a=round(r.a,"%.6f")
+ end
+ if self.moving then before={clone(self.moving)} end
+ if not self:commit(before,rows) then return false end
+ if not self.moving then self.nextId=self.nextId+#rows end
+ self.moving=nil;self.anchor=nil;self.ghostKey=nil;return true
+end
+function B:command(w)
+ local op,arg=w.op,w.arg
+ if op>=13 and op<=17 then
+  if w.panel~=1 then return false end
+  if op==13 and arg>=32 and arg<=126 and #self.query<40 then self.query=self.query..string.char(arg);self.cursor=1;self:search()
+  elseif op==14 then self.query=self.query:sub(1,-2);self.cursor=1;self:search()
+  elseif op==15 then self.query="";self.cursor=1;self:search()
+  elseif op==16 then return self.matches[self.cursor] and self:select(self.matches[self.cursor]) or false
+  elseif op==17 then self.cursor=math.max(1,math.min(#self.matches,self.cursor+(arg<0 and -1 or 1))) end
+  return true
+ end
+ if w.panel==1 then return false end
+ if op==1 then return self:place(self:target(w))
+ elseif op==2 then self.anchor=nil;self.moving=nil;self.ghostKey=nil;return true
+ elseif op==3 or op==4 then return self:step(op==3 and 1 or -1)
+ elseif op==5 then self.yaw=norm(self.yaw+(arg<0 and -1 or 1)*math.pi/12);return true
+ elseif op==6 then self.grid=({[0]=.5,[.5]=1,[1]=2,[2]=0})[self.grid];self.anchor=nil;return true
+ elseif op==7 then local c=A.catalog[self.index];if self.moving or not (c[4]=="Fences" or c[6]=="wall" or c[6]=="short" or c[6]=="fence") then log("Line: select fence");return false end
+  self.line=not self.line;self.anchor=nil;return true
+ elseif op==8 or op==9 then
+  local r=self:aim(w);if not r then log("Aim at your Alpha18 object");return false end
+  if op==9 then self.moving=nil;return self:commit({clone(r)},{}) end
+  self:select(r.i);self.moving=r;self.yaw=r.a;return true
+ elseif op==10 or op==11 then self.moving=nil;self.anchor=nil;return self:history(op==11)
+ elseif op==12 then self.offset=math.max(-3,math.min(3,self.offset+(arg<0 and -.1 or .1)));return true
+ end
+ return false
+end
+local function wire()
+ if cv("active")~=1 then return nil end
+ local w={}
+ for _,k in ipairs({"active","session","tick","seq","op","arg","x","y","z","px","py","pz","dx","dy","dz","valid","panel"}) do w[k]=cv(k);if not w[k] or w[k]%1~=0 or math.abs(w[k])>1000000000 then return nil end end
+ return w
+end
+function B:poll()
+ -- A new legacy record table is also a load boundary if the event router
+ -- cached the previous OnGameplayStarted callback.
+ if self.loaded and (not A.ready or self.legacyRecords~=A.records) then
+  self:stop()
+  local lingering=false
+  for _,r in ipairs(self.rows) do for id,e in pairs(r.owned or {}) do
+   if System.GetEntity(id)==e then pcall(System.RemoveEntity,id);if System.GetEntity(id)==e then lingering=true end end
+  end end
+  self.rows={};self.undo={};self.redo={};self.loaded=false;self.locked=lingering;self.disk=nil;self.session=0;self.lastTick=-1
+ end
+ -- Old Architect restore is preserved, new scene is separate. Retry only
+ -- until old map is ready; malformed/failed scene locks until reload.
+ self:load()
+ if self.loaded and A:level()~=self.map then self.locked=true;self:stop();return end
+ local w=wire()
+ if not w or w.active~=1 or self.locked then self:stop();return end
+ if w.tick==self.lastTick then self.quiet=self.quiet+1 else self.quiet=0;self.lastTick=w.tick end
+ if self.quiet>=6 then self:stop();return end
+ if self.session~=w.session or not self.active then
+  local resumed=self.session==w.session
+  self:stop();self.session=w.session;self.seen=w.seq
+  set("ack",self.seen);set("result",resumed and -1 or 0)
+  if self:start() then set("ready",self.session) end
+  return
+ end
+ if not A:isBuilding() then self:stop();return end
+ self.panel=w.panel==1
+ if w.seq>self.seen then
+  self.seen=w.seq
+  local ok,res=pcall(self.command,self,w)
+  if not ok then self.locked=true;log("COMMAND exception: "..tostring(res)) end
+  log("CMD seq="..w.seq.." op="..w.op.." result="..tostring(ok and res))
+  set("result",ok and res and 1 or -1);set("ack",self.seen)
+  if self.locked then self:stop();return end
+ end
+ local ok,err=pcall(self.preview,self,self:target(w),self.panel)
+ if not ok then log("PREVIEW failed: "..tostring(err));self:stop() end
+end
+function B:draw()
+ if not self.active or not A:isBuilding() then return end
+ local function row(i,s,on)
+  System.DrawText(32,190+i*24,s,2,on and 1 or .8,on and .88 or .9,on and .45 or 1,1)
+ end
+ local c=A.catalog[self.index]
+ local collision=c[6]=="building12" and (c[1]=="house_1s_2r_a" and "BOX BASE" or "BOX TEST") or c[6] and "KIT" or "ASSET PHYS TEST"
+ row(0,string.format("CONSTRUCTION | #%d %s | %s [%s]",self.index,c[1],c[4],collision),true)
+ row(1,string.format("Yaw %.0f | Grid %.1f | Z %+.1f | Objects %d | Undo %d / Redo %d",self.yaw*180/math.pi,self.grid,self.offset,#self.rows,#self.undo,#self.redo))
+ row(2,self.moving and "MOVE: click ground to confirm" or self.line and (self.anchor and "LINE: choose end" or "LINE: click start") or "SINGLE | "..(self.note or ""))
+ if self.panel then
+  row(3,"Search: "..self.query.." | Up/Down / Enter | Tab close",true)
+  local first=math.floor((self.cursor-1)/8)*8+1
+  for j=first,math.min(first+7,#self.matches) do local k=self.matches[j];local v=A.catalog[k];row(4+j-first,(j==self.cursor and "> " or "  ")..k.." "..v[1].." | "..v[4],j==self.cursor) end
+  if #self.matches==0 then row(4,"No entries") end
+  row(12,string.format("%d/%d matching",#self.matches>0 and self.cursor or 0,#self.matches))
+ end
+end
+-- Route only Alpha18 input. Keep the existing builder's legacy hotkeys
+-- inactive when the bridge controls it. The original code and old records
+-- remain installed, and are restored on uninstall.
+local oldFrame=A.frame
+function A:frame(dt) if B.active then return B:draw() end;return oldFrame(self,dt) end
+local oldKey=A.key
+function A:key(c) if B.active then return end;return oldKey(self,c) end
+-- NativeTimer calls NativePoll dynamically; reuse its known 50 ms game-thread timer.
+function A:NativePoll() B:poll() end
+local oldGameplay=A.OnGameplayStarted
+function A:OnGameplayStarted(...)
+ B:stop()
+ -- Clean up only still-identical owned entities (some save loads retain live entities).
+ local lingering=false
+ for _,r in ipairs(B.rows) do for id,e in pairs(r.owned or {}) do if System.GetEntity(id)==e then pcall(System.RemoveEntity,id);if System.GetEntity(id)==e then lingering=true end end end end
+ -- Never remove reused IDs from a prior world.
+ B.rows={};B.undo={};B.redo={};B.loaded=false;B.locked=lingering;B.disk=nil;B.session=0;B.lastTick=-1;B.quiet=0
+ return oldGameplay(self,...)
+end
+-- Ensure registration uses overridden method (existing listener uses method name).
+A:armNative()
+log("Alpha18 bridge loaded")
+end

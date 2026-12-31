@@ -1,0 +1,45 @@
+name: Architect Terrain Alpha18 Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [architect-terrain-alpha18]
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S alpha18 -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure
+      - run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - run: lua5.4 construction/test_editor.lua construction
+  integration:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S alpha18 -B build -A x64
+      - run: cmake --build build --config Release --target test_win_host
+      - run: ctest --test-dir build -C Release -L integration -V
+      - shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File construction/test_pak.ps1
+  build:
+    needs: [portable, integration]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S alpha18 -B build -A x64
+      - run: cmake --build build --config Release --target ArchitectTerrainAlpha18 test_brush test_merged test_refresh_queue test_tools test_profile test_flight test_construction
+      - run: ctest --test-dir build -C Release -LE integration --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-Alpha18-Win64
+          path: |
+            build/Release/ArchitectTerrainAlpha18.asi
+            scripts/install.ps1
+            scripts/rollback.ps1
+            scripts/profile.ps1
+            scripts/patch_builder.ps1
+            construction/alpha18.lua
+            construction/backend/
+            README_ALPHA18_RU.txt
+          if-no-files-found: error

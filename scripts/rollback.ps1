@@ -1,26 +1,43 @@
 param([string]$GameBin = 'D:\Kingdom Come Deliverance II\Bin\Win64MasterMasterSteamPGO')
 $ErrorActionPreference = 'Stop'
 if (Get-Process -Name 'KingdomCome','KingdomComeDeliverance2' -ErrorAction SilentlyContinue) { throw 'Close KCD2 first.' }
-$backups = @(Get-ChildItem -LiteralPath $GameBin -Directory -Filter 'ArchitectAlpha17-backup.*' | Sort-Object Name -Descending)
-$previous = @($backups | ForEach-Object { Join-Path $_.FullName 'ArchitectTerrainAlpha16.asi.disabled' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
-if ($previous.Count -ne 1) { throw 'No Alpha16 backup found; nothing changed.' }
-$alpha17 = Join-Path $GameBin 'ArchitectTerrainAlpha17.asi'
-$old = Join-Path $GameBin 'ArchitectTerrainAlpha16.asi'
-if (Test-Path -LiteralPath $old) { throw 'Alpha16 already exists; inspect ASIs first.' }
-$other = @(Get-ChildItem -LiteralPath $GameBin -File -Filter 'ArchitectTerrain*.asi' | Where-Object { $_.Name -notin @('ArchitectTerrain.asi','ArchitectTerrainAlpha17.asi') })
+$backups = @(Get-ChildItem -LiteralPath $GameBin -Directory -Filter 'ArchitectAlpha18-backup.*' | Sort-Object Name -Descending)
+$previous = @($backups | ForEach-Object { Join-Path $_.FullName 'ArchitectTerrainAlpha17.asi.disabled' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
+if ($previous.Count -ne 1) { throw 'No Alpha17 backup found; nothing changed.' }
+$alpha18 = Join-Path $GameBin 'ArchitectTerrainAlpha18.asi'
+$old = Join-Path $GameBin 'ArchitectTerrainAlpha17.asi'
+if (Test-Path -LiteralPath $old) { throw 'Alpha17 already exists; inspect ASIs first.' }
+$other = @(Get-ChildItem -LiteralPath $GameBin -File -Filter 'ArchitectTerrain*.asi' | Where-Object { $_.Name -notin @('ArchitectTerrain.asi','ArchitectTerrainAlpha18.asi') })
 if ($other.Count -gt 0) { throw 'Other terrain experimental ASI active; inspect game folder before rollback.' }
+$folder=Split-Path -Parent $previous[0]
+$metaPath=Join-Path $folder 'builder-install.json'
+if (!(Test-Path -LiteralPath $metaPath)) {throw 'Builder rollback metadata missing; no files changed.'}
+$meta=Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
+$expectedPak=Join-Path (Split-Path -Parent (Split-Path -Parent $GameBin)) 'Mods\architect\Data\architect.pak'
+if ($meta.destination -ne $expectedPak -or !(Test-Path -LiteralPath $expectedPak) -or (Get-FileHash -LiteralPath $expectedPak).Hash -ne $meta.installedHash) {throw 'Builder PAK changed after install; manual rollback required, no files changed.'}
+$pakBackup=Join-Path $folder 'architect.pak.original'
+if ($meta.original -and !(Test-Path -LiteralPath $pakBackup)) {throw 'Original Builder PAK backup missing.'}
 $stamp = [guid]::NewGuid().ToString('N')
-$staged = Join-Path $GameBin ("ArchitectTerrainAlpha16.rollback." + $stamp)
-$disabled = $alpha17 + '.disabled.' + $stamp
+$staged = Join-Path $GameBin ("ArchitectTerrainAlpha17.rollback." + $stamp)
+$disabled = $alpha18 + '.disabled.' + $stamp
 try {
   Copy-Item -LiteralPath $previous[0] -Destination $staged
   if ((Get-FileHash -LiteralPath $staged).Hash -ne (Get-FileHash -LiteralPath $previous[0]).Hash) { throw 'Rollback hash mismatch' }
-  if (Test-Path -LiteralPath $alpha17) { Move-Item -LiteralPath $alpha17 -Destination $disabled }
+  if (Test-Path -LiteralPath $alpha18) { Move-Item -LiteralPath $alpha18 -Destination $disabled }
   Move-Item -LiteralPath $staged -Destination $old
+  if ($meta.original) {
+    $pakStage=$expectedPak+'.rollback.'+$stamp
+    Copy-Item -LiteralPath $pakBackup -Destination $pakStage
+    [IO.File]::Replace($pakStage,$expectedPak,(Join-Path $folder ("architect.alpha18."+ $stamp +".pak.disabled")))
+  } else {
+    Move-Item -LiteralPath $expectedPak -Destination (Join-Path $folder ("architect.alpha18."+ $stamp +".pak.disabled"))
+    # New empty manifest/cfg are safe to leave; PAK removed.
+  }
 } catch {
   if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged }
-  if ((Test-Path -LiteralPath $disabled) -and !(Test-Path -LiteralPath $alpha17) -and !(Test-Path -LiteralPath $old)) {
-    Move-Item -LiteralPath $disabled -Destination $alpha17
+  if ((Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $disabled)) {Remove-Item -LiteralPath $old -Force}
+  if ((Test-Path -LiteralPath $disabled) -and !(Test-Path -LiteralPath $alpha18) -and !(Test-Path -LiteralPath $old)) {
+    Move-Item -LiteralPath $disabled -Destination $alpha18
   }
   throw
 }
@@ -31,7 +48,7 @@ if ((Test-Path -LiteralPath $tpvBackup -PathType Leaf) -and !(Test-Path -Literal
   Copy-Item -LiteralPath $tpvBackup -Destination $tpvStage
   if ((Get-FileHash -LiteralPath $tpvStage).Hash -ne (Get-FileHash -LiteralPath $tpvBackup).Hash) {
     Remove-Item -LiteralPath $tpvStage
-    Write-Warning 'TPV rollback hash mismatch; Alpha16 restored, TPV not restored.'
+    Write-Warning 'TPV rollback hash mismatch; Alpha17 restored, TPV not restored.'
   } else { Move-Item -LiteralPath $tpvStage -Destination $tpv }
 }
-Write-Host 'Alpha16 restored. Terrain profiles unchanged.' -ForegroundColor Green
+Write-Host 'Alpha17 restored. Terrain profiles unchanged. Alpha18 building data retained in separate Mercenaries map keys.' -ForegroundColor Green

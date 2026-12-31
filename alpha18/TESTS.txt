@@ -1,0 +1,40 @@
+ALPHA16 ACTUAL LOCAL VERIFICATION — 2026-12-31
+Baseline source ZIP, actual Alpha15 game log and WHGame.dll:
+  BASELINE_ALPHA15_SHA256.txt.
+  821 log lines; 212 successful native calls; Raise 23, Flatten 75,
+  Smooth 17, Slope 6, Undo 91. Slope empty 9, Undo empty 10.
+  No successful Lower/Redo recorded in this particular log.
+  380 unloads/callbacks, 63585 coordinate writes, no expiry/stale/badBuffer/
+  crossCell/exhausted, zero pending at end, zero waits, max pending 4,
+  max publish-to-parse 3485ms, max unload-to-parse 47ms.
+  User reported successful gameplay.
+
+Linux g++ 14, C++17, ASan/UBSan, LeakSanitizer disabled:
+  test_brush         PASS: original brush/transaction/rollback/seam tests
+  test_merged        PASS: absolute vegetation height and packed data
+  test_refresh_queue PASS: native queue, retries, identity, expiry
+  test_tools         PASS: Alpha15 mode/filter/slope/halo/history regression
+  test_profile       PASS:
+   binary round trip, profile identity, limits, truncated/corrupted bytes,
+   format and build mismatch even with recalculated checksum;
+   exact new-session replay across four-sector seam, idempotent repeat,
+   preservation of materials, unknown terrain/quantization rejection,
+   missing neighbour, native refusal, failed and landed store rollback,
+   lock on uncertain writes, Reset + persisted Undo/Redo, sector reload,
+   actual local filesystem atomic replacement, previous generation backup,
+   exclusive lock, independent profiles, save failure preserves primary,
+   refusal of external changes, corrupted primary and missing primary,
+   deliberate backup recovery, symlink directory refusal on Linux.
+  verify_rev2.py PASS (13 anchors)
+  verify_rev3.py PASS (15 anchors, 3 slots, 3 constants)
+  verify_rev4.py PASS (23 anchors, 3 slots, 3 constants)
+  Native labstream, merged/proc/queue source byte-identical to Alpha15 ZIP.
+  Existing native invalidation preflight and render callback retained.
+
+NOT RUN LOCALLY:
+  Windows MSVC, PowerShell on Windows, fake Windows integration, real KCD2.
+  CI Windows integration exercises persistent replay through actual executor,
+  repeated no-op replay, Reset and history; portable filesystem tests
+  also run on Windows in build job. ASI is produced only after CI passes.
+  Physical/visual gameplay, native streaming and Windows file durability
+  remain to be independently confirmed. No claim of tested game save files.
