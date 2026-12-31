@@ -1,0 +1,40 @@
+name: Architect Alpha12 Rev5 Lifecycle
+on:
+  workflow_dispatch:
+  push:
+    branches: [architect-terrain-alpha12-rev5-lifecycle]
+    paths:
+      - 'terrainlife5/**'
+      - '.github/workflows/terrain-lifecycle-rev5.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Configure MSVC x64
+        run: cmake -S terrainlife5 -B build-lifecycle5 -A x64
+      - name: Build ASI and tests
+        run: cmake --build build-lifecycle5 --config Release --parallel
+      - name: Tests
+        run: ctest --test-dir build-lifecycle5 -C Release --output-on-failure
+      - name: Audit import table and prepare artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asi = 'build-lifecycle5/Release/ArchitectTerrainLifecycleRev5.asi'
+          python terrainlife5/audit_imports.py $asi
+          if ($LASTEXITCODE -ne 0) { throw 'Import audit failed' }
+          New-Item -ItemType Directory artifact | Out-Null
+          Copy-Item $asi artifact
+          (Get-FileHash $asi -Algorithm SHA256).Hash | Set-Content artifact/SHA256.txt -Encoding ascii
+          Copy-Item terrainlife5/README_RU.txt artifact
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Architect-Terrain-Alpha12-Rev5-Win64
+          path: artifact/
+          if-no-files-found: error

@@ -1,0 +1,24 @@
+test_collapsed (test_analysis.Tests.test_collapsed) ... ok
+test_empty (test_analysis.Tests.test_empty) ... ok
+test_finished (test_analysis.Tests.test_finished) ... ok
+test_no_equal_timestamp_overlap (test_analysis.Tests.test_no_equal_timestamp_overlap) ... ok
+test_overlap (test_analysis.Tests.test_overlap) ... ok
+test_empty (test_lifecycle.Tests.test_empty) ... ok
+test_late (test_lifecycle.Tests.test_late) ... ok
+test_missing (test_lifecycle.Tests.test_missing) ... ok
+test_native_chain (test_lifecycle.Tests.test_native_chain) ... ok
+test_restore (test_lifecycle.Tests.test_restore) ... ok
+test_reuse (test_lifecycle.Tests.test_reuse) ... ok
+test_rev4_replay (test_rev5.Rev5.test_rev4_replay) ... ok
+test_rev5_empty_valid (test_rev5.Rev5.test_rev5_empty_valid) ... ok
+test_rev5_full_lifecycle (test_rev5.Rev5.test_rev5_full_lifecycle) ... ok
+test_rev5_missing_stats (test_rev5.Rev5.test_rev5_missing_stats) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.010s
+
+OK
+probe tests PASS; capacity bytes=4046872
+probe tests PASS; capacity bytes=4046872
+
+Static PE checks: 59 PASS. MSVC/CTest and KCD2 runtime pending. LSan disabled due to sandbox ptrace.
