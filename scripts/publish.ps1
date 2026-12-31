@@ -1,0 +1,32 @@
+# Publishes this source tree to branch architect-terrain-alpha14. main is not touched.
+param(
+  [string]$Repo = 'C:\Users\User\OneDrive\Desktop\Architect-Terrain',
+  [string]$Branch = 'architect-terrain-alpha14'
+)
+$ErrorActionPreference = 'Stop'
+$source = Split-Path -Parent $PSScriptRoot
+function Git { & git.exe -C $Repo @args; if ($LASTEXITCODE -ne 0) { throw "git $args failed" } }
+if (-not (Test-Path (Join-Path $Repo '.git'))) { throw "Not a git repository: $Repo" }
+if (& git.exe -C $Repo status --porcelain) { throw 'Repository has uncommitted changes. Commit or stash them first.' }
+Git fetch origin
+& git.exe -C $Repo show-ref --verify --quiet "refs/heads/$Branch"
+if ($LASTEXITCODE -eq 0) { Git switch $Branch }
+else {
+  & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/$Branch"
+  if ($LASTEXITCODE -eq 0) { Git switch --track "origin/$Branch" } else { Git switch -c $Branch origin/main }
+}
+$items = 'alpha14','labstream','scripts','.github\workflows\alpha14.yml','README_ALPHA14_RU.txt'
+foreach ($item in $items) {
+  $from = Join-Path $source $item
+  $to = Join-Path $Repo $item
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+  if (Test-Path $from -PathType Container) {
+    New-Item -ItemType Directory -Force -Path $to | Out-Null
+    Copy-Item -Path (Join-Path $from '*') -Destination $to -Recurse -Force
+  } else { Copy-Item -Path $from -Destination $to -Force }
+}
+Git add -- @items
+& git.exe -C $Repo diff --cached --quiet
+if ($LASTEXITCODE -ne 0) { Git commit -m 'Architect Terrain Alpha14: brush editor with undo/redo' }
+Git push -u origin $Branch
+Write-Host "Pushed. Actions: https://github.com/DukeDePorcelain/Architect-Terrain/actions"

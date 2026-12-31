@@ -1,0 +1,302 @@
+// Architect Terrain Alpha14: brush editor on top of the confirmed Alpha13
+// mechanism (checked 4-byte height writes + native local mesh invalidation on
+// the main render pass). Cursor picking reuses the Alpha8 camera read and ray.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <cstdio>
+#include <cstdint>
+#include <cmath>
+#include <cwchar>
+#include <cstring>
+#include <mutex>
+#include <set>
+#ifdef _MSC_VER
+#include <intrin.h>
+#define AT_RETURN_ADDRESS() _ReturnAddress()
+#else
+#define AT_RETURN_ADDRESS() __builtin_return_address(0)
+#endif
+#include "runtime_win.hpp"
+#include "brush_core.hpp"
+#include "overlay.hpp"
+static_assert(sizeof(void*)==8,"Windows x64 only");
+static HMODULE self=nullptr;
+
+// ---------------------------------------------------------------- memory access
+static bool writable(uintptr_t p,size_t bytes){
+ if(p<0x10000||(p&3))return false;
+ MEMORY_BASIC_INFORMATION m{},stack{};int local=0;
+ if(!VirtualQuery(reinterpret_cast<void*>(p),&m,sizeof m)||!VirtualQuery(&local,&stack,sizeof stack))return false;
+ const uintptr_t start=(uintptr_t)m.BaseAddress;
+ return m.State==MEM_COMMIT&&m.Type==MEM_PRIVATE&&m.Protect==PAGE_READWRITE&&
+  m.AllocationBase!=stack.AllocationBase&&p>=start&&p-start<=m.RegionSize&&bytes<=m.RegionSize-(p-start);
+}
+// One instance per operation, bound to the layout seen at its start.
+struct GameIo {
+ Runtime&rt;Layout l{};std::set<int> uniqueChecked;
+ const Layout&layout()const{return l;}
+ bool live(){Layout q{};return rt.current(q)&&same(q,l);}
+ bool locate(int key,uintptr_t&p,Node&n){
+  if(!live()||!rt.locate(l,key/64,key%64,p,n))return false;
+  if(n.lod!=0||n.size!=65||!node_shape(n,l)||n.step>.2f||!writable(n.samples,at::Words*4))return false;
+  return !intersects(n.samples,at::Words*4,p,0x100)&&!intersects(n.samples,at::Words*4,l.nodes,4096*8)&&
+         !intersects(n.samples,at::Words*4,l.terrain,0x100)&&!intersects(n.samples,at::Words*4,l.grid,0x10);
+ }
+ bool snapshot(int key,brush::View&out){
+  uintptr_t p=0,p2=0;Node n{},n2{};
+  if(!locate(key,p,n))return false;
+  auto again=std::make_unique<brush::Words>();
+  if(!rt.copy(n.samples,out.w.data(),at::Words)||!rt.copy(n.samples,again->data(),at::Words)||*again!=out.w)return false;
+  if(!locate(key,p2,n2)||p2!=p||!at::same_node(n,n2))return false;
+  out.node=p;out.n=n;return true;
+ }
+ // Same guard as Alpha13: no other registered node may share this buffer.
+ bool unique(int key,const brush::View&v){
+  if(uniqueChecked.count(key))return true;
+  std::array<uintptr_t,4096> a{},b{};
+  if(!read(l.nodes,a.data(),sizeof a)||a[key]!=v.node)return false;
+  unsigned seen=0;
+  for(auto p:a){
+   if(!p)continue;
+   if(p==v.node){++seen;continue;}
+   if(intersects(v.n.samples,at::Words*4,p,0x100))return false;
+   uintptr_t samples=0;uint16_t size=0;
+   if(!get(p+0xc8,samples)||!get(p+0xd0,size))return false;
+   if(samples&&(size<2||size>257||intersects(v.n.samples,at::Words*4,samples,size_t(size)*size*4)))return false;
+  }
+  if(seen!=1||!read(l.nodes,b.data(),sizeof b)||a!=b)return false;
+  uniqueChecked.insert(key);return true;
+ }
+ bool put(int key,const brush::View&v,size_t index,uint32_t expected,uint32_t value){
+  uintptr_t p=0;Node n{};
+  if(index>=at::Words||!locate(key,p,n)||p!=v.node||!at::same_node(n,v.n)||!unique(key,v))return false;
+  const uintptr_t address=n.samples+index*4;uint32_t previous=0;
+  if(!get(address,previous)||previous!=expected)return false;
+  // Exactly one aligned uint32; no protection changes, no engine calls.
+  SIZE_T written=0;
+  return WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(address),&value,sizeof value,&written)&&written==sizeof value;
+ }
+};
+static bool empty_queues(uintptr_t terrain){
+ uintptr_t d=0;std::array<uintptr_t,6> a{},b{};
+ return get(terrain+0x238,d)&&d&&read(d+0x10,a.data(),sizeof a)&&
+  a[0]==a[1]&&a[3]==a[4]&&a[1]<=a[2]&&a[4]<=a[5]&&
+  read(d+0x10,b.data(),sizeof b)&&a==b;
+}
+static bool camera_read(uintptr_t base,at::Camera&c){
+ uintptr_t s=0,s2=0;int st=-1,st2=-1;float a[23]{},b[23]{};
+ if(!system_read(base,s,st)||st!=13||!read(s+0x288,a,sizeof a)||!read(s+0x288,b,sizeof b)||
+    memcmp(a,b,sizeof a)||!system_read(base,s2,st2)||s!=s2||st2!=13)return false;
+ c.pos={a[3],a[7],a[11]};c.right={a[0],a[4],a[8]};c.forward={a[1],a[5],a[9]};c.up={a[2],a[6],a[10]};
+ if(!std::isfinite(a[21])||a[21]<=.001f)return false;
+ c.tanX=std::abs(double(a[20])/a[21]);c.tanY=std::abs(double(a[22])/a[21]);
+ return at::camera_ok(c);
+}
+
+// ----------------------------------------------- confirmed invalidation (Alpha13)
+namespace refresh {
+using Render=void(*)(void*,uint32_t,uint32_t,void*);
+struct Sphere { float x,y,z,ground,radius; };
+static_assert(sizeof(Sphere)==20);
+using Invalidate=void(*)(void*,const Sphere*);
+struct Job { brush::Editor*editor=nullptr;GameIo*io=nullptr;const std::vector<int>*keys=nullptr;Sphere sphere{}; };
+static uintptr_t base=0;
+static Render original=nullptr;
+static std::mutex guard;
+static Job job{};
+static bool armed=false,completed=false;
+static unsigned calls=0,site_hits=0;
+static const char* why="no frame callback";
+static __declspec(noinline) void frame(void* p,uint32_t a,uint32_t b,void* c){
+ const auto site=reinterpret_cast<uintptr_t>(AT_RETURN_ADDRESS());
+ original(p,a,b,c);
+ std::unique_lock<std::mutex> lock(guard,std::try_to_lock);
+ if(!lock||!armed)return;
+ ++calls;
+ if(site!=base+0x4e6669){why="other call site";return;}
+ ++site_hits;
+ DWORD tid=0;uintptr_t renderer=0;unsigned char pass[0x2e]{};
+ if(!get(base+0x492b9a8,tid)||tid!=GetCurrentThreadId()){why="not main thread";return;}
+ if(!get(base+0x5495108,renderer)||renderer!=reinterpret_cast<uintptr_t>(p)){why="renderer mismatch";return;}
+ if(!read(reinterpret_cast<uintptr_t>(c),pass,sizeof pass)||pass[1]||pass[2]||pass[0x2d]){why="secondary render pass";return;}
+ if(!job.editor->still_expected(*job.io,*job.keys)){why="sector content changed";return;}
+ const uintptr_t terrain=job.io->l.terrain;
+ if(!empty_queues(terrain)){why="mesh queues busy";return;}
+ uintptr_t cvar=0;int value=0;
+ if(!get(base+0x5495118,cvar)||!cvar||!get(cvar+0x370,value)){why="cvar unreadable";return;}
+ if(!job.io->live()){why="world changed";return;}
+ // Only field of the owner that 0x35411D0 reads is +0x18 = CTerrain*.
+ uintptr_t owner[4]={0,0,0,terrain};
+ // Consume before calling: never retry a partially executed native operation.
+ armed=false;
+ auto flag=reinterpret_cast<volatile int*>(cvar+0x370);
+ if(!value)*flag=1;
+ reinterpret_cast<Invalidate>(base+0x35411d0)(owner,&job.sphere);
+ if(!value)*flag=0;
+ completed=true;why="returned";
+}
+static bool install(FILE*f,uintptr_t b){
+ if(!match(b+0x740fa0,"488bc44889580848896810488970184889782041564883ec4033db498bf8448af2488bf1")||
+ !match(b+0x35411d0,"488bc448895808488970104889781855488d68a14881ecf00000000f2970e8488bda0f29")||
+ !match(b+0x3541212,"488b05ff3ef501440f2974247083b87003000000")||
+ !match(b+0x3541453,"4533c033d2e843fb1ffd")||
+ !match(b+0x354540e,"e8bdbdffff")||
+ !match(b+0x4e6649,"488b0db8eafa044c8bce448b056e7a43048b156c7a4304488b01ff9028050000")){fprintf(f,"HOOK refused: code anchor mismatch\n");return false;}
+ auto slot=reinterpret_cast<void* volatile*>(b+0x3dfb0f8+165*8);
+ uintptr_t value=0;
+ if(!get(reinterpret_cast<uintptr_t>(slot),value)||value!=b+0xa62e24){
+  fprintf(f,"HOOK refused: renderer slot already changed (remove Alpha13 / other experiment ASI)\n");return false;}
+ base=b;original=reinterpret_cast<Render>(value);
+ DWORD old=0,ignored=0;
+ if(!VirtualProtect(const_cast<void**>(slot),sizeof(void*),PAGE_READWRITE,&old))return false;
+ auto prev=InterlockedCompareExchangePointer(slot,reinterpret_cast<void*>(&frame),reinterpret_cast<void*>(value));
+ bool restored=VirtualProtect(const_cast<void**>(slot),sizeof(void*),old,&ignored)!=0;
+ return prev==reinterpret_cast<void*>(value)&&restored;
+}
+static bool run(FILE*f,const Job&next){
+ {std::lock_guard<std::mutex> lock(guard);job=next;armed=true;completed=false;calls=site_hits=0;why="no frame callback";}
+ const auto end=GetTickCount64()+3000;
+ do {Sleep(20);std::lock_guard<std::mutex> lock(guard);if(completed)break;}while(GetTickCount64()<end);
+ std::lock_guard<std::mutex> lock(guard);armed=false;job={};
+ fprintf(f,"EXECUTOR done=%d reason=%s callbacks=%u siteHits=%u sphere=%.2f,%.2f,%.2f r=%.1f\n",
+  int(completed),why,calls,site_hits,next.sphere.x,next.sphere.y,next.sphere.z,next.sphere.radius);
+ return completed;
+}
+}
+
+// ------------------------------------------------------------------ UI / input
+struct Pending {
+ bool active=false;unsigned attempts=0;float min[3]{},max[3]{};std::set<int> keys;
+ void add(const brush::Result&r){
+  for(int i=0;i<3;i++){
+   min[i]=active?std::min(min[i],r.min[i]):r.min[i];
+   max[i]=active?std::max(max[i],r.max[i]):r.max[i];
+  }
+  keys.insert(r.sectors.begin(),r.sectors.end());active=true;attempts=0;
+ }
+ refresh::Sphere sphere()const{
+  const float x=(min[0]+max[0])*.5f,y=(min[1]+max[1])*.5f,z=(min[2]+max[2])*.5f;
+  const float hx=(max[0]-min[0])*.5f+1,hy=(max[1]-min[1])*.5f+1,hz=(max[2]-min[2])*.5f+1;
+  return {x,y,z,z,std::min(64.f,std::max(5.f,std::sqrt(hx*hx+hy*hy+hz*hz)))};
+ }
+};
+static bool flush_refresh(FILE*f,brush::Editor&ed,GameIo&io,Pending&pending){
+ if(!pending.active)return true;
+ std::vector<int> keys(pending.keys.begin(),pending.keys.end());
+ ++pending.attempts;
+ if(refresh::run(f,{&ed,&io,&keys,pending.sphere()})){pending={};return true;}
+ if(pending.attempts>=5){fprintf(f,"REFRESH abandoned after 5 attempts; heights are written, mesh may be stale\n");pending={};}
+ return false;
+}
+static bool down(int k){return (GetAsyncKeyState(k)&0x8000)!=0;}
+static bool chord(int k){return down(VK_CONTROL)&&down(VK_SHIFT)&&!down(VK_MENU)&&down(k);}
+enum Key { Toggle, Raise, Lower, Undo, Redo, RadiusUp, RadiusDown, StrengthUp, StrengthDown, KeyCount };
+static constexpr int KeyCode[KeyCount]={VK_F9,VK_F10,VK_F8,VK_F11,VK_F7,VK_PRIOR,VK_NEXT,VK_HOME,VK_END};
+static constexpr double Strengths[]={.05,.1,.15,.25,.35,.5,.75,1.0};
+
+static DWORD WINAPI run(void*){
+ HMODULE pin=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(self),&pin))return 0;
+ wchar_t path[MAX_PATH]{};DWORD len=GetModuleFileNameW(self,path,MAX_PATH);
+ if(!len||len>=MAX_PATH)return 0;
+ auto slash=wcsrchr(path,L'\\');if(!slash||wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrainAlpha14.log"))return 0;
+ FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
+ fprintf(f,"Architect Terrain Alpha14 | brush editor | volatile (nothing is saved)\n");fflush(f);
+ Runtime rt{};
+ for(int i=0;i<120&&!rt.base;++i){rt.base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!rt.base)Sleep(1000);}
+ if(!rt.base||!verify_build(f,rt.base)){fprintf(f,"STOP unsupported game\n");fclose(f);return 0;}
+ Overlay overlay;if(!overlay.init(self)){fprintf(f,"STOP overlay unavailable; no writes\n");fclose(f);return 0;}
+ if(!refresh::install(f,rt.base)){fprintf(f,"STOP hook refused; no writes\n");fclose(f);return 0;}
+ fprintf(f,"READY Ctrl+Shift+F9 brush mode\n");fflush(f);
+
+ brush::Editor editor;Pending pending;Layout prior{};bool had=false,enabled=false;
+ int radius=4,strength=3;
+ bool wasDown[KeyCount]{};uint64_t repeatAt[KeyCount]{};
+ wchar_t message[240]=L"Ctrl+Shift+F9: brush mode";uint64_t messageUntil=UINT64_MAX;   // hint stays until first use
+ auto say=[&](const wchar_t*t){wcscpy_s(message,240,t);messageUntil=GetTickCount64()+4000;};
+ for(;;){
+  if((uintptr_t)GetModuleHandleW(L"WHGame.dll")!=rt.base){fprintf(f,"STOP WHGame changed\n");break;}
+  overlay.pump();RECT rect{};HWND window=nullptr;const bool focused=overlay.target(rect,window);
+  const uint64_t now=GetTickCount64();
+  bool fire[KeyCount]{};
+  for(int i=0;i<KeyCount;i++){
+   const bool isDown=focused&&chord(KeyCode[i]);
+   const bool repeats=i!=Toggle&&i!=Undo&&i!=Redo;
+   if(isDown&&!wasDown[i]){fire[i]=true;repeatAt[i]=now+600;}
+   else if(isDown&&repeats&&now>=repeatAt[i]){fire[i]=true;repeatAt[i]=now+(i==Raise||i==Lower?500:200);}
+   wasDown[i]=isDown;
+  }
+  if(fire[Toggle]){enabled=!enabled;fprintf(f,"BRUSH MODE %d\n",int(enabled));say(enabled?L"Brush mode ON":L"Ctrl+Shift+F9: brush mode");}
+  if(enabled&&fire[RadiusUp])radius=std::min(brush::MaxRadius,radius+1);
+  if(enabled&&fire[RadiusDown])radius=std::max(brush::MinRadius,radius-1);
+  if(enabled&&fire[StrengthUp])strength=std::min(int(sizeof Strengths/sizeof*Strengths)-1,strength+1);
+  if(enabled&&fire[StrengthDown])strength=std::max(0,strength-1);
+
+  GameIo io{rt,{},{}};
+  const bool world=rt.current(io.l);
+  if(world){
+   if(had&&!same(prior,io.l)&&!editor.locked()){editor.reset();pending={};fprintf(f,"WORLD changed: history cleared\n");say(L"World reloaded - history cleared");}
+   prior=io.l;had=true;
+  }
+  OverlayFrame frame{};
+  if(enabled&&focused&&world){
+   flush_refresh(f,editor,io,pending);
+   // Cursor: camera ray against checked sector copies.
+   at::Camera cam{};at::RayHit hit{};ATStatus st=AT_NOT_READY;bool aim=false;int cx=0,cy=0;double flat=0;
+   brush::Surface<GameIo> surface(editor,io);
+   if(camera_read(rt.base,cam))st=at::raycast(surface,cam.pos,cam.forward,100,hit);
+   if(st==AT_OK){
+    cx=int(std::lround(hit.p.x));cy=int(std::lround(hit.p.y));
+    flat=std::hypot(cx-cam.pos.x,cy-cam.pos.y);aim=hit.distance>=3&&hit.distance<=60;
+   }
+   const bool undo=fire[Undo],redo=fire[Redo],raise=fire[Raise],lower=fire[Lower];
+   if(int(undo)+int(redo)+int(raise)+int(lower)==1){
+    brush::Result r;const char*op=undo?"UNDO":redo?"REDO":raise?"RAISE":"LOWER";bool attempted=false;
+    if(!editor.locked()&&!empty_queues(io.l.terrain))say(L"Mesh is still rebuilding - try again");
+    else if(undo){r=editor.undo(io);attempted=true;}
+    else if(redo){r=editor.redo(io);attempted=true;}
+    else if(!aim)say(L"Aim at terrain 3-60 m away");
+    else if(flat<radius+.5)say(L"Too close: the brush would reach your feet");
+    else{r=editor.stroke(io,cx,cy,radius,raise?Strengths[strength]:-Strengths[strength]);attempted=true;}
+    if(attempted){
+     fprintf(f,"%s status=%d why=%s centre=%d,%d radius=%d strength=%.2f words=%u vertices=%u sectors=%u clamped=%u purged=%u undo=%u redo=%u\n",
+      op,int(r.status),r.why,cx,cy,radius,Strengths[strength],r.words,r.vertices,unsigned(r.sectors.size()),r.clamped,r.purged,
+      unsigned(editor.undo_depth()),unsigned(editor.redo_depth()));
+     if(r.status==brush::Status::Ok){
+      pending.add(r);
+      const bool shown=flush_refresh(f,editor,io,pending);
+      swprintf_s(message,240,L"%hs: %u points%ls%ls%ls",op,r.vertices,r.clamped?L" | height limit reached":L"",
+       r.purged?L" | reloaded area dropped from history":L"",shown?L"":L" | mesh refresh pending");
+      messageUntil=GetTickCount64()+4000;
+     }else{swprintf_s(message,240,L"%hs refused: %hs",op,r.why);messageUntil=GetTickCount64()+5000;}
+     fflush(f);
+    }
+   }
+   if(aim){
+    const double aspect=double(rect.right-rect.left)/double(rect.bottom-rect.top);
+    frame.hit=std::abs((cam.tanX/cam.tanY)/aspect-1)<.15;
+    for(unsigned i=0;i<at::RingPoints&&frame.hit;i++){
+     const double a=6.283185307179586*i/at::RingPoints,x=cx+std::cos(a)*radius,y=cy+std::sin(a)*radius;double z=0;
+     if(at::height_at(surface,x,y,z)==AT_OK)frame.visible[i]=at::project(cam,{x,y,z+.08},frame.points[i]);
+    }
+   }
+   if(GetTickCount64()>messageUntil){
+    if(editor.locked())wcscpy_s(message,240,L"LOCKED - quit without saving");
+    else if(aim)swprintf_s(message,240,L"X %d Y %d | F10 up F8 down F11 undo F7 redo (Ctrl+Shift)",cx,cy);
+    else swprintf_s(message,240,L"No target (%d). Aim at terrain 3-60 m away",int(st));
+   }
+  }else if(enabled&&!world)wcscpy_s(message,240,L"World not ready");
+  swprintf_s(frame.title,240,enabled?L"ARCHITECT TERRAIN 14 | R %d m (PgUp/Dn) | %.2f m (Home/End) | undo %u":L"ARCHITECT TERRAIN 14",
+   radius,Strengths[strength],unsigned(editor.undo_depth()));
+  wcscpy_s(frame.label,240,message);
+  if(focused&&(enabled||GetTickCount64()<=messageUntil))overlay.show(window,rect,frame,f);else overlay.hide();
+  fflush(f);Sleep(enabled?40:120);
+ }
+ overlay.hide();fclose(f);return 0;
+}
+BOOL WINAPI DllMain(HINSTANCE dll,DWORD reason,LPVOID){
+ if(reason==DLL_PROCESS_ATTACH){
+  self=dll;DisableThreadLibraryCalls(dll);HANDLE h=CreateThread(nullptr,0,run,nullptr,0,nullptr);if(h)CloseHandle(h);
+ }
+ return TRUE;
+}

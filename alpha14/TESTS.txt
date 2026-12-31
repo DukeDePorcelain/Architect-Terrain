@@ -1,0 +1,8 @@
+RUN (Linux arm64 host):
+  test_brush, g++ C++17 with ASan/UBSan (leak check off): PASS
+  Alpha13 tests in labstream/ (4 of 4), unmodified sources: PASS
+  Cross-build of the ASI, fake WHGame.dll and test_win_host with MinGW-w64 x64: compiles
+NOT RUN:
+  MSVC build, GitHub Actions, test_win_host (no x64 Windows/Wine here),
+  PowerShell scripts, the real game.
+Test terrain is synthesised from the 16 m reference heights, not the real terrain.dat.
