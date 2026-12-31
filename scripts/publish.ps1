@@ -1,7 +1,7 @@
-# Publishes this source tree to branch architect-terrain-alpha14-rev4. main is not touched.
+# Publishes this source tree to branch architect-terrain-alpha15. main is not touched.
 param(
   [string]$Repo = 'C:\Users\User\OneDrive\Desktop\Architect-Terrain',
-  [string]$Branch = 'architect-terrain-alpha14-rev4'
+  [string]$Branch = 'architect-terrain-alpha15'
 )
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
@@ -14,11 +14,11 @@ if ($LASTEXITCODE -eq 0) { Git switch $Branch }
 else {
   & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/$Branch"
   if ($LASTEXITCODE -eq 0) { Git switch --track "origin/$Branch" } else {
-    & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/architect-terrain-alpha14-rev3"
-    if ($LASTEXITCODE -eq 0) { Git switch -c $Branch origin/architect-terrain-alpha14-rev3 } else { Git switch -c $Branch origin/main }
+    & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/architect-terrain-alpha14-rev4"
+    if ($LASTEXITCODE -eq 0) { Git switch -c $Branch origin/architect-terrain-alpha14-rev4 } else { Git switch -c $Branch origin/main }
   }
 }
-$items = 'alpha14','labstream','scripts','.github\workflows\alpha14-rev4.yml','README_ALPHA14_REV4_RU.txt'
+$items = 'alpha15','labstream','scripts','.github\workflows\alpha15.yml','README_ALPHA15_RU.txt','BASELINE_REV4_RU.txt','BASELINE_REV4_SHA256.txt'
 foreach ($item in $items) {
   $from = Join-Path $source $item
   $to = Join-Path $Repo $item
@@ -30,6 +30,6 @@ foreach ($item in $items) {
 }
 Git add -- @items
 & git.exe -C $Repo diff --cached --quiet
-if ($LASTEXITCODE -ne 0) { Git commit -m 'Architect Terrain Alpha14 Rev4: revision-aware live vegetation refresh and bounded native job synchronization' }
+if ($LASTEXITCODE -ne 0) { Git commit -m 'Architect Terrain Alpha15: flatten smooth slope and level picker on Rev4 base' }
 Git push -u origin $Branch
 Write-Host "Pushed. Actions: https://github.com/DukeDePorcelain/Architect-Terrain/actions"

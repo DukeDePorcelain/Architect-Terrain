@@ -1,0 +1,41 @@
+ALPHA15 OFFLINE TESTS — 2026-12-31
+Baseline: Alpha14 Rev4 source archive, real game log and WHGame.dll
+(see BASELINE_REV4_SHA256.txt for exact SHA256).
+Rev4 log: 1076 lines, 295 successful native terrain calls:
+  Raise 102, Lower 54, Undo 139. No successful Redo logged.
+  585 native vegetation unloads and callbacks; 50,883 Z writes.
+  refused/stale/badBuffer/crossCell/expired=0; last pending=0;
+  max pending=4; jobOther=752; waits=0; max publish->parse 7047ms,
+  max unload->parse 110ms. These are log metrics, not visual measurements.
+  User reported fast gameplay on Rev4.
+
+Actual local checks, Linux g++ 14, C++17, ASan/UBSan, leak checks disabled:
+  test_brush         PASS (original tests of height writes, seams, undo,
+                     rollback, bounds, cursor and procedural guards)
+  test_merged        PASS (packed XYZ and absolute vegetation adjustment)
+  test_refresh_queue PASS (coalescing, completion, retry, ABA, expiry)
+  test_tools         PASS (mode/capture state, flatten plateau and both
+                     directions, Gaussian filter against immutable 3x3
+                     reference, projected slope, 4-sector corner, read
+                     halo refusal/change detection, unified history,
+                     native refusal and landed write rollback, invalid
+                     inputs, 12 x 120 deterministic mixed operations
+                     with exact undo/redo, extra HUD marker bounds)
+  verify_rev2.py     PASS (13 vegetation anchors against supplied DLL)
+  verify_rev3.py     PASS (15 merged anchors + 3 vtable slots + 3 constants)
+  verify_rev4.py     PASS (23 merged/wait anchors + 3 slots + 3 constants)
+  g++ -fsyntax-only for most recent merged_sync_win.hpp with Windows
+    declaration stubs PASS; NOT a Windows build.
+  labstream and merged_core.hpp, merged_sync_win.hpp, refresh_queue.hpp,
+    proc_sync.hpp, proc_sync_win.hpp match the Rev4 source ZIP byte-for-byte.
+  Native invalidation wrapper retained, only mode dispatch changed.
+
+Not run locally:
+  Windows MSVC build / Windows fake integration / KCD2 live test.
+  The CI fake integration exercises Alpha15 Flatten/Slope/Smooth
+  through the native-executor wrapper, mixed-mode undo/redo,
+  Level Picker, and merged vegetation queue/parse/retry with Flatten.
+  CI must pass integration before producing the Windows ASI artifact.
+  Real game sync, grass appearance and latency, new HUD and key bindings,
+  visual seams/decals, performance, long-range streaming remain to verify.
+  No persistent terrain saving or navigation mesh rebuilding implemented.
