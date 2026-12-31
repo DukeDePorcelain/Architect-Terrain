@@ -14,6 +14,7 @@ def read_rva(r,n):
             return d[raw+r-va:raw+r-va+n]
     raise ValueError(f'not file-backed: {r:x}')
 s=pathlib.Path(__file__).with_name('merged_sync_win.hpp').read_text()
+s=s.split("static bool wait_anchors")[0]
 matches=re.findall(r'match\(b\+(0x[0-9a-f]+),"([0-9a-f]+)"\)',s)
 assert len(matches)==15, len(matches)
 for addr,h in matches:

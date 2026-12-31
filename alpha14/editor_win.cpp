@@ -137,11 +137,11 @@ static __declspec(noinline) void frame(void* p,uint32_t a,uint32_t b,void* c){
  if(!get(base+0x5495118,cvar)||!cvar||!get(cvar+0x370,value)){why="cvar unreadable";return;}
  // This is the verified call immediately before the native merged-mesh manager.
  // Even with no brush request, finish bounded, asynchronous refreshes.
- try{merged_sync::tick(cvar);}catch(...){++merged_sync::counts.refused;}
- if(!armed)return;
+ const auto syncVegetation=[&](){try{merged_sync::tick(cvar);}catch(...){++merged_sync::counts.refused;}};
+ if(!armed){syncVegetation();return;}
  const uintptr_t terrain=job.io->l.terrain;
  if(!job.io->live()){why="world changed";return;}
- if(!empty_queues(terrain)){why="mesh queues busy";return;}
+ if(!empty_queues(terrain)){why="mesh queues busy";syncVegetation();return;}
  // Consume before any write. The UI worker never edits terrain.
  armed=false;
  const brush::Refresh applyNative=[&](const brush::Result&r){
@@ -170,6 +170,8 @@ static __declspec(noinline) void frame(void* p,uint32_t a,uint32_t b,void* c){
  }catch(...){++merged_sync::counts.refused;}
  if(!outcome.invoked&&outcome.result.status!=brush::Status::RefreshRefused)why=outcome.result.why;
  completed=true;
+ // Publish first, then service the latest revision in this same render pass.
+ syncVegetation();
 }
 static bool install(FILE*f,uintptr_t b){
  if(!match(b+0x740fa0,"488bc44889580848896810488970184889782041564883ec4033db498bf8448af2488bf1")||
@@ -221,9 +223,13 @@ static DWORD WINAPI run(void*){
  HMODULE pin=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(self),&pin))return 0;
  wchar_t path[MAX_PATH]{};DWORD len=GetModuleFileNameW(self,path,MAX_PATH);
  if(!len||len>=MAX_PATH)return 0;
- auto slash=wcsrchr(path,L'\\');if(!slash||wcscpy_s(slash+1,MAX_PATH-(slash+1-path),L"ArchitectTerrainAlpha14Rev3.log"))return 0;
+ auto slash=wcsrchr(path,L'\\');if(!slash)return 0;
+ const size_t remaining=MAX_PATH-(slash+1-path);
+ if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha14Rev4.no_wait"))return 0;
+ merged_sync::allowAcceleration=GetFileAttributesW(path)==INVALID_FILE_ATTRIBUTES;
+ if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha14Rev4.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain Alpha14 Rev3 | brush editor | volatile (nothing is saved)\n");fflush(f);
+ fprintf(f,"Architect Terrain Alpha14 Rev4 | brush editor | volatile (nothing is saved)\n");fflush(f);
  Runtime rt{};
  for(int i=0;i<120&&!rt.base;++i){rt.base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!rt.base)Sleep(1000);}
  if(!rt.base||!verify_build(f,rt.base)){fprintf(f,"STOP unsupported game\n");fclose(f);return 0;}
@@ -314,8 +320,8 @@ static DWORD WINAPI run(void*){
     else swprintf_s(message,240,L"No target (%d). Aim at terrain 3-60 m away",int(st));
    }
   }else if(enabled&&!world)wcscpy_s(message,240,L"World not ready");
-  swprintf_s(frame.title,240,enabled?L"ARCHITECT TERRAIN 14 R3 | R %d m (PgUp/Dn) | %.2f m (Home/End) | undo %u":L"ARCHITECT TERRAIN 14 R3",
-   radius,Strengths[strength],unsigned(editor.undo_depth()));
+  swprintf_s(frame.title,240,enabled?L"ARCHITECT TERRAIN 14 R4 | R %d m (PgUp/Dn) | %.2f m (Home/End) | undo %u | veg queue %u":L"ARCHITECT TERRAIN 14 R4",
+   radius,Strengths[strength],unsigned(editor.undo_depth()),merged_sync::pendingCells.load());
   wcscpy_s(frame.label,240,message);
   if(focused&&(enabled||GetTickCount64()<=messageUntil))overlay.show(window,rect,frame,f);else overlay.hide();
   merged_sync::report(f);fflush(f);Sleep(enabled?40:120);

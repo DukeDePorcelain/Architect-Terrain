@@ -1,15 +1,45 @@
-Rev2 game log (provided): 83 native calls, 12 raises, 17 lowers, 41 undo,
-13 redo. e_ProcVegetation=0, e_MergedMeshes=1, e_Vegetation=1 (all operations).
-Rev3 offline:
-- test_brush g++ C++17 -O1 -fsanitize=address,undefined: PASS.
-- test_merged g++ C++17 -O1 -fsanitize=address,undefined: PASS.
-  Packed codec, absolute shift, native triangle interpolation, raise/lower/
-  undo, local versus distant instances, cell edge and out-of-range rejection.
-- LeakSanitizer disabled because execution environment is under ptrace;
-  AddressSanitizer and UndefinedBehaviorSanitizer enabled.
-- verify_rev2.py: 13 anchors PASS; verify_rev3.py: 15 anchors,
-  3 virtual slots and 3 float constants PASS, on provided WHGame(7).dll.
-- New Windows glue host-only syntax check with API declarations: PASS (not MSVC).
-- MSVC build / Windows fake integration / real game: not executed here.
-  Windows integration extends the Rev2 host with a fresh state-4 instance
-  buffer and actual post-parser write / Undo checks; CI runs it.
+REV4 OFFLINE VERIFICATION
+Input WHGame(7).dll SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+Input ArchitectTerrainAlpha14Rev3.log 619 lines, 75 native, 62 unload/parse,
+2889 coordinate writes, 681 candidates, 619 busy, 14 expiry (old semantics).
+User confirmed Rev3 vegetation up/down with 3-5 sec latency.
+
+Local Linux g++ 14, C++17, AddressSanitizer and UndefinedBehaviorSanitizer:
+  test_brush: PASS
+  test_merged: PASS
+  test_refresh_queue: PASS
+  LeakSanitizer disabled for host execution.
+  g++ -fsyntax-only for the complete merged_sync_win.hpp using Windows
+  function declarations and runtime stubs: PASS (not Windows compilation).
+  verify_rev2.py: 13 anchors PASS.
+  verify_rev3.py: 15 anchors, 3 slots, 3 codec constants PASS.
+  verify_rev4.py: 23 anchors, 3 slots, 3 codec constants PASS.
+  labstream and brush_core.hpp, merged_core.hpp unchanged vs Rev3.
+  Queue tests: old revision cannot finish newer work; late parser;
+  failed parser + retry; native busy return; address identity changes;
+  all successes leave the active queue; true expiry only; capacity cap;
+  completed vertical bounds retained; reset.
+
+Native disassembly (RVA, supplied binary):
+  4E6669 -> 4E6678 calls manager 4A808C.
+  4A814F waits manager+0xC090; 4A81EA walks manager+0xC008.
+  4A0DA4 and 4A1032 submit task via node+0x270; both use 34E7A18
+  which invokes 5E1C34, also called synchronously at 4A0E03 and 4A1096.
+  34DA1D0 waits the same node+0x270 on native vegetation insertion.
+  493180 tests node+270/+278/+280; when dl=1 uses native WaitForJob.
+  34EE204 state5 -> checked unload -> state3, 49313C wait + cleanup.
+  B9D324 state3 -> state4, starts standard native streaming.
+  76E678 callback decodes; 43AC18 state5 publish.
+  New wait is limited to +270 (other holders must already be idle);
+  no hard timeout exists in native wait. Static evidence justifies a
+  guarded experiment; does not establish zero stalls/deadlock risk.
+
+NOT RUN LOCALLY:
+  Windows MSVC build, Windows fake WHGame integration, real KCD2.
+  CI integration extends real tick code with fake manager, jobs, active
+  list, +270 wait, exclusion of active +278, native unload, failed
+  decode buffer retry, parser completion, and Undo.
+  CI artifact job depends on successful integration and portable tests.
+  Real-world texture/decals, vegetation latency, framerate, >16m plant
+  vertical-cell migration, long-distance streaming and save persistence
+  remain unverified. No Alpha15 functionality added.

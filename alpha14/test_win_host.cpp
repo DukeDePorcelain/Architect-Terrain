@@ -21,6 +21,21 @@ static void invalidate(void*owner,const refresh::Sphere*s){
  CHECK(static_cast<uintptr_t*>(owner)[3]==fakeTerrain);
  flagDuringCall=*reinterpret_cast<int*>(fakeCvar+0x370);lastSphere=*s;++invalidations;
 }
+// Stand-ins for the exact native fence/unloader entry points used by Rev4.
+// The real tick revalidates the fake active list, jobs and terrain journal.
+static uintptr_t expectedJobHolder=0;
+static unsigned fakeWaits=0,fakeUnloads=0;
+static bool fake_wait(void*,void*holder,bool wait){
+ CHECK((uintptr_t)holder==expectedJobHolder&&wait);
+ uintptr_t job=0;CHECK(get((uintptr_t)holder,job)&&job);
+ poke<uint64_t>(job+0x10,0);++fakeWaits;return true;
+}
+static bool fake_unload(void*node){
+ const auto p=(uintptr_t)node;
+ uint32_t state=0;CHECK(get(p+0x6c,state)&&state==5);
+ CHECK(merged_sync::job_idle(p+0x270)&&merged_sync::job_idle(p+0x278)&&merged_sync::job_idle(p+0x280));
+ poke<uint32_t>(p+0x6c,3);++fakeUnloads;return true;
+}
 static void* zeroed(size_t n){void*p=VirtualAlloc(nullptr,n,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);CHECK(p);return p;}
 static double ref_height(int x,int y){
  auto at_ref=[](int wx,int wy){
@@ -120,8 +135,8 @@ int main(){
   CHECK(!blocked.invoked&&blocked.result.status==brush::Status::Refused&&invalidations==n&&copy()==original);
   poke<uintptr_t>(d+0x10,0);
   step(refresh::Action::Stroke,cx-20,cy-20,3,.5);step(refresh::Action::Undo);CHECK(copy()==original);
-  // Rev3: synthetic native state-4 freshly decoded instance buffer. No fake
-  // native unload/stream library calls; exercise the real buffer guard + journal.
+  // Rev4 exercises actual queue/tick and buffer guards using synthetic
+  // native jobs, active-list membership, unload and state-4 parser data.
   {
    merged_sync::base=B;merged_sync::installed=true;
    const int x=cx-20,y=cy-20,sk=(x/64)*64+y/64;
@@ -141,11 +156,64 @@ int main(){
    // upper-bound sample shift() correctly refuses; test both outcomes against the guard.
    uint16_t expected=0;auto mode=merged_core::shift(packed,box,ss,key,expected);
    CHECK(mode==merged_core::Shift::Moved||mode==merged_core::Shift::OutsideCell);
-   poke(data,packed);merged_sync::after_parse(node);
+   poke(data,packed);
+   {
+    // Freeze the fake render loop while constructing the synthetic manager.
+    // These functions never call the real WHGame; run tick deterministically.
+    std::lock_guard<std::mutex> renderLock(refresh::guard);
+    const auto mgr=(uintptr_t)zeroed(0xc100),list=(uintptr_t)zeroed(8),
+     bucket=(uintptr_t)zeroed(8),idleJob=(uintptr_t)zeroed(0x1000),
+     renderJob=(uintptr_t)zeroed(0x1000),jm=(uintptr_t)zeroed(0x1000);
+    poke(B+merged_sync::ManagerGlobal,mgr);poke(mgr,B+merged_sync::ManagerVT);
+    poke(B+0x492b928,jm);poke(jm,B+0x3dbd2c0);poke(B+0x3dbd2c0+0x18,B+0x1ddb720);
+    jump(0x1ddb720,(uintptr_t)&fake_wait);jump(0x34ee204,(uintptr_t)&fake_unload);
+    poke(list,node);poke(bucket,node);
+    poke(mgr+0xc008,proc_sync::Vector{list,list+8,list+8});
+    const int z=int(std::lround(bz/16))&1,hash=((key/256)&31)*64+((key%256)&31)*2+z;
+    poke(mgr+8+size_t(hash)*24,proc_sync::Vector{bucket,bucket+8,bucket+8});
+    poke(mgr+0xc090,idleJob);
+    poke(node+0x270,renderJob);poke(node+0x278,idleJob);poke(node+0x280,idleJob);
+    poke<uint32_t>(node+0x6c,5);poke<uint64_t>(renderJob+0x10,1);
+    expectedJobHolder=node+0x270;
+    poke<int>(fakeCvar+0x770,1);merged_sync::accelerate=true;
+    {
+     std::lock_guard<std::mutex> l(merged_sync::mutex);
+     auto&work=merged_sync::queue.cells.at(key);
+     work.published=GetTickCount64()-200;work.next=0;
+    }
+    merged_sync::lastTick=0;merged_sync::lastWait=0;merged_sync::windowCalls=0;
+    // Busy 278 must prevent even the accelerated 270 wait.
+    auto otherJob=(uintptr_t)zeroed(0x1000);
+    poke(node+0x278,otherJob);poke<uint64_t>(otherJob+0x10,1);
+    merged_sync::tick(fakeCvar);CHECK(fakeWaits==0&&fakeUnloads==0);
+    poke<uint64_t>(otherJob+0x10,0);
+    {std::lock_guard<std::mutex> l(merged_sync::mutex);merged_sync::queue.cells.at(key).next=0;}
+    merged_sync::lastTick=0;
+    merged_sync::tick(fakeCvar);CHECK(fakeWaits==1&&fakeUnloads==1);
+    uint32_t state=0;CHECK(get(node+0x6c,state)&&state==3);
+    // Native stream returns with a bad group on its first attempt. It must
+    // not be stamped successful; the same revision is still retryable.
+    poke<uint32_t>(node+0x6c,4);poke<uint32_t>(group+0x54,2);
+    merged_sync::after_parse(node);
+    {
+     std::lock_guard<std::mutex> l(merged_sync::mutex);
+     auto&work=merged_sync::queue.cells.at(key);
+     auto*t=merged_sync::tickets.find({node,group,key,bz,1},work.rev);
+     CHECK(t&&!t->done&&t->attempts==1);t->next=0;work.next=0;
+    }
+    poke<uint32_t>(group+0x54,1);poke<uint32_t>(node+0x6c,5);merged_sync::lastTick=0;
+    merged_sync::tick(fakeCvar);CHECK(fakeWaits==1&&fakeUnloads==2);
+    poke<uint32_t>(node+0x6c,4);merged_sync::after_parse(node);
+    poke<uint32_t>(node+0x6c,5);
+    {std::lock_guard<std::mutex> l(merged_sync::mutex);merged_sync::queue.cells.at(key).next=0;}
+    merged_sync::lastTick=0;merged_sync::tick(fakeCvar);
+    {std::lock_guard<std::mutex> l(merged_sync::mutex);CHECK(!merged_sync::queue.cells.at(key).dirty);}
+    poke<int>(fakeCvar+0x770,0); // remainder checks parser against undo
+   }
    merged_core::Packed out{};CHECK(get(data,out)&&out.x==packed.x&&out.y==packed.y&&out.z==expected&&
     std::memcmp(out.rest,packed.rest,sizeof out.rest)==0);
    step(refresh::Action::Undo);CHECK(copy()==original);
-   poke(data,packed);merged_sync::after_parse(node);
+   poke<uint32_t>(node+0x6c,4);poke(data,packed);merged_sync::after_parse(node);
    CHECK(get(data,out)&&std::memcmp(&out,&packed,sizeof out)==0);
    merged_sync::reset();merged_sync::installed=false;
   }

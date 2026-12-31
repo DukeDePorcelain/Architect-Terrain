@@ -1,5 +1,6 @@
 #pragma once
 #include "merged_core.hpp"
+#include "refresh_queue.hpp"
 #include <atomic>
 #include <tuple>
 // Merged vegetation: native stream parser completes before state 5 is published.
@@ -17,17 +18,29 @@ static std::atomic<bool> installed{false};
 static std::mutex mutex;
 static Layout world{};
 static std::map<int,std::shared_ptr<const brush::SectorHeights>> sectors;
-struct Work {uint64_t rev=0,until=0;float low=0,high=0;};
-static std::map<int,Work> cells;
-struct Stamp {uintptr_t groups=0;int key=-1;float z=0;uint64_t rev=0;};
-static std::map<uintptr_t,Stamp> parsed,requested;
-static uint64_t revision=0,lastTick=0;
+using namespace refresh_queue;
+static Queue queue;
+static Book tickets;
+static uint64_t lastTick=0,windowStart=0,lastWait=0;
+static unsigned windowCalls=0;
+static bool accelerate=false,allowAcceleration=true;
 static std::atomic<bool> pending{false},journalActive{false};
+static std::atomic<unsigned> pendingCells{0};
 struct Counters {
  std::atomic<unsigned> published{0}, candidates{0}, unloaded{0}, busy{0}, refused{0},
-  callbacks{0}, shifted{0}, offGround{0}, crossCell{0}, stale{0}, badBuffer{0}, expired{0}, reset{0};
+  callbacks{0}, shifted{0}, offGround{0}, crossCell{0}, stale{0}, badBuffer{0}, expired{0}, reset{0},
+  complete{0},deferred{0},inactive{0},streaming{0},job270{0},jobOther{0},groupBusy{0},identity{0},
+  managerBusy{0},nativeBusy{0},retried{0},exhausted{0},waits{0},slowWait{0},
+  waitMaxMs{0},publishToParseMaxMs{0},unloadToParseMaxMs{0};
 };
 static Counters counts;
+static void max_counter(std::atomic<unsigned>&counter,uint64_t value){
+ unsigned v=unsigned(std::min<uint64_t>(value,UINT32_MAX)),old=counter.load();
+ while(old<v&&!counter.compare_exchange_weak(old,v)){}
+}
+static void sync_pending(){
+ const auto n=unsigned(queue.pending());pendingCells=n;pending=n!=0;
+}
 static bool anchors(uintptr_t b){
  return
  match(b+0x4e6669,"488bcee85b8bf4ff84c07408488bd6e80f1afcff")&&
@@ -46,27 +59,49 @@ static bool anchors(uintptr_t b){
  match(b+0x34da64f,"83e31ff3410f59c148c1e305e8b2d2c5fef30f2cc0410f28c20f540531ebbb0083e01ff3410f59c14803d8e893d2c5fef30f2cc083e001488d0458488d0c40498d3cce4c8b47084c3b47107447498b18488d4d")&&
  match(b+0xb9d33f,"8b416c488bd983f8030f85cc000000c7416c04000000");
 }
+// Two native render branches submit work via node+0x270; both fall back
+// to the same synchronous worker when the engine disables its job path.
+// Native vegetation insertion also waits on this exact holder.
+// Verify these bytes separately; failure disables only acceleration.
+static bool wait_anchors(uintptr_t b){
+ return
+ match(b+0x4a0d69,"83b8f0070000000f8480000000")&&
+ match(b+0x4a0da4,"488d8370020000488945a8c745c82800")&&
+ match(b+0x4a0de3,"488b0d3eab4804488d55a8488b01ff5010eb1289542428498b")&&
+ match(b+0x4a1032,"488d837002000048894508c745282800")&&
+ match(b+0x4a1075,"488b0daca84804488d5508488b01ff5010eb13c74424280300")&&
+ match(b+0x34e7a18,"4883ec388b4108f30f10410c4c8b49104c8b4118488b5120488b0989442428f30f11442420e8f2a10ffd4883c438c3")&&
+ match(b+0x34da1d0,"488b0d51174501488d9770020000488be841b001488b01ff5018")&&
+ match(b+0x1ddb733,"4c8b48104d85c90f84aa0000004584c07424");
+}
 static bool node_read(uintptr_t p,Box&box,int&key,uint32_t&state,uintptr_t&groups,uint32_t&n){
  uintptr_t vt=0,sub=0;
  return p>=0x10000&&p<=UINTPTR_MAX-0x2e0&&!(p&7)&&get(p,vt)&&vt==base+NodeVT&&
  get(p+0x58,sub)&&sub==base+StreamVT&&get(p+0x8c,box)&&cell(box,key)&&get(p+0x6c,state)&&
  get(p+0xf0,groups)&&get(p+0xf8,n)&&n&&n<=MaxGroups&&groups>=0x10000&&!(groups&7)&&groups<=UINTPTR_MAX-n*0x80;
 }
+enum class JobState { Invalid, Busy, Idle };
+static JobState job_state(uintptr_t holder){
+ uintptr_t job=0;uint32_t active=1;
+ if(!get(holder,job)||job<0x10000||job>UINTPTR_MAX-0x830||!get(job+0x10,active))return JobState::Invalid;
+ return active?JobState::Busy:JobState::Idle;
+}
+static bool job_idle(uintptr_t holder){return job_state(holder)==JobState::Idle;}
+using WaitForJob=bool(*)(void*,void*,bool);
+static bool native_wait(uintptr_t holder){
+ uintptr_t jm=0,vt=0,fn=0,job=0;uint64_t running=0;
+ if(!get(holder,job)||job<0x10000||job>UINTPTR_MAX-0x830||!get(job+0x10,running)||
+    !get(base+0x492b928,jm)||!jm||!get(jm,vt)||vt!=base+0x3dbd2c0||
+    !get(vt+0x18,fn)||fn!=base+0x1ddb720)return false;
+ return reinterpret_cast<WaitForJob>(fn)(reinterpret_cast<void*>(jm),reinterpret_cast<void*>(holder),true);
+}
 static bool manager_idle(uintptr_t mgr){
  uintptr_t job=0;uint64_t running=1;
  const auto field=mgr+0xc090;
  if(!get(field,job)||!job||!get(job+0x10,running))return false;
  if(!running)return true;
- // The immediately following native main-manager phase performs this exact
- // WaitForJob call with r8b=1. Use its own verified job-manager vtable.
- uintptr_t jm=0,vt=0,fn=0;
- if(!get(base+0x492b928,jm)||!jm||!get(jm,vt)||vt!=base+0x3dbd2c0||
-    !get(vt+0x18,fn)||fn!=base+0x1ddb720)return false;
- reinterpret_cast<void(*)(void*,void*,bool)>(fn)(reinterpret_cast<void*>(jm),reinterpret_cast<void*>(field),true);
- return get(field,job)&&job&&get(job+0x10,running)&&!running;
-}
-static bool job_idle(uintptr_t holder){
- uintptr_t job=0;uint32_t active=1;return get(holder,job)&&job>=0x10000&&job<=UINTPTR_MAX-0x14&&get(job+0x10,active)&&!active;
+ // Exactly the same fence as the following native manager phase.
+ return native_wait(field)&&get(field,job)&&job&&get(job+0x10,running)&&!running;
 }
 struct Group {uintptr_t data=0,geom=0;uint32_t count=0,capacity=0;unsigned char flags=0;};
 static bool group_read(uintptr_t p,Group&g){
@@ -94,7 +129,7 @@ static bool live_sector(Runtime&rt,const Layout&l,int key,const brush::SectorHei
   rt.current(live)&&same(l,live);
 }
 static void reset_locked(){
- world={};sectors.clear();cells.clear();parsed.clear();requested.clear();pending=false;journalActive=false;++counts.reset;
+ world={};sectors.clear();queue.clear();tickets.clear();sync_pending();journalActive=false;++counts.reset;
 }
 static void reset(){std::lock_guard<std::mutex> l(mutex);if(world.terrain)reset_locked();}
 static bool wanted(){return pending.load(std::memory_order_relaxed);}
@@ -104,35 +139,30 @@ static void publish(const brush::Editor&ed,const brush::Result&r,const Layout&l)
  if(world.terrain&&!same(world,l))reset_locked();
  world=l;
  for(int k:r.sectors){if(!sectors.count(k)&&sectors.size()>=MaxSectors){++counts.refused;continue;}
-  auto s=std::make_shared<brush::SectorHeights>();if(ed.sector_heights(k,*s))sectors[k]=std::move(s);
+  auto ss=std::make_shared<brush::SectorHeights>();if(ed.sector_heights(k,*ss))sectors[k]=std::move(ss);
  }
- const uint64_t rev=++revision,until=GetTickCount64()+15000;
+ const auto rev=queue.begin(),now=GetTickCount64();
  for(int x=std::max(0,int(std::floor((r.min[0]-1)/16)));x<=std::min(255,int(std::floor((r.max[0]+1)/16)));++x)
  for(int y=std::max(0,int(std::floor((r.min[1]-1)/16)));y<=std::min(255,int(std::floor((r.max[1]+1)/16)));++y){
   const int k=x*Cells+y;if(!sectors.count(sector(k)))continue;
-  auto&c=cells[k];const bool have=c.rev&&c.until>=GetTickCount64();
-  c={rev,until,have?std::min(c.low,r.min[2]):r.min[2],have?std::max(c.high,r.max[2]):r.max[2]};
+  queue.publish(k,rev,now,r.min[2],r.max[2]);
  }
- // Pointer stamps are observations only, never dereferenced without fresh list validation.
- if(parsed.size()>8192)parsed.clear();
- if(requested.size()>8192)requested.clear();
- journalActive=true;pending=true;++counts.published;
-}
-static bool stamped(const std::map<uintptr_t,Stamp>&table,uintptr_t p,uintptr_t groups,int key,float z,uint64_t rev){
- auto it=table.find(p);return it!=table.end()&&it->second.groups==groups&&it->second.key==key&&it->second.z==z&&it->second.rev==rev;
+ tickets.prune(queue);
+ journalActive=true;sync_pending();++counts.published;
 }
 static void after_parse(uintptr_t p,const Box*before=nullptr,uintptr_t groupBefore=0,uint32_t countBefore=0){
  Box b{};int key=-1;uint32_t st=0,n=0;uintptr_t groups=0;
  if(!node_read(p,b,key,st,groups,n)||st!=4)return;
- if(before&&(std::memcmp(before,&b,sizeof b)||groupBefore!=groups||countBefore!=n)){++counts.stale;return;}
  std::lock_guard<std::mutex> lock(mutex);
- const auto it=cells.find(key);const auto sec=sectors.find(sector(key));
- if(!world.terrain||it==cells.end()||sec==sectors.end())return;
+ const auto it=queue.cells.find(key);const auto sec=sectors.find(sector(key));
+ if(!world.terrain||it==queue.cells.end()||sec==sectors.end())return;
  ++counts.callbacks;
  const auto rev=it->second.rev;
- if(parsed.size()>8192)parsed.clear();
- // Always stamp attempted revision: a refusal must not generate an infinite reload loop.
- parsed[p]={groups,key,b.lo[2],rev};
+ const Identity id{p,groups,key,b.lo[2],n};
+ // A failed parse must not count as completion. Fresh native parses always
+ // receive the latest absolute terrain delta, even after the active queue ended.
+ tickets.parse_start(id,rev,GetTickCount64());
+ if(before&&(std::memcmp(before,&b,sizeof b)||groupBefore!=groups||countBefore!=n)){++counts.stale;return;}
  Runtime rt{};rt.base=base;const auto&s=*sec->second;
  if(!live_sector(rt,world,sector(key),s)){++counts.stale;return;}
  // All groups preflighted before editing, with owned freshly decoded buffers.
@@ -180,12 +210,24 @@ static void after_parse(uintptr_t p,const Box*before=nullptr,uintptr_t groupBefo
   *dst=z;++moved;
  }
  counts.shifted+=moved;counts.offGround+=ground;counts.crossCell+=cross;
+ const auto ended=GetTickCount64();
+ max_counter(counts.unloadToParseMaxMs,tickets.parse_success(id,rev,ended));
+ if(it->second.dirty&&ended>=it->second.published)max_counter(counts.publishToParseMaxMs,ended-it->second.published);
+
 }
 static void stream(void* self,void* streamRef,uint32_t err){
  const auto p=reinterpret_cast<uintptr_t>(self);
  uintptr_t streamObject=0,groups=0;uint32_t state=0,n=0;Box before{};int key=-1;
- const bool eligible=journalActive.load(std::memory_order_relaxed)&&p>=0x10058&&err==0&&get(reinterpret_cast<uintptr_t>(streamRef),streamObject)&&streamObject&&
+ const bool tracked=journalActive.load(std::memory_order_relaxed)&&p>=0x10058&&
   node_read(p-0x58,before,key,state,groups,n)&&state==4;
+ const bool eligible=tracked&&err==0&&get(reinterpret_cast<uintptr_t>(streamRef),streamObject)&&streamObject;
+ // Invalidate a prior success on a new native stream even if this parse
+ // fails. Only after_parse can acknowledge the fresh buffer.
+ if(tracked)try{
+  std::lock_guard<std::mutex> lock(mutex);
+  auto it=queue.cells.find(key);
+  if(it!=queue.cells.end())tickets.parse_start({p-0x58,groups,key,before.lo[2],n},it->second.rev,GetTickCount64());
+ }catch(...){++counts.refused;}
  original(self,streamRef,err); // owns streamRef; never inspect it after original
  if(eligible&&journalActive.load(std::memory_order_relaxed))try{after_parse(p-0x58,&before,groups,n);}catch(...){++counts.refused;}
 }
@@ -194,17 +236,34 @@ static bool install(FILE*f,uintptr_t b){
  if(!anchors(b)||!get(b+StreamVT+2*8,cb)||cb!=b+StreamRva||
     !get(b+StreamVT+3*8,finish)||finish!=b+0x43ac18){fprintf(f,"MERGED anchors/slot FAIL; native grass unchanged\n");return false;}
  base=b;original=reinterpret_cast<Callback>(cb);
+ wchar_t disable[8]{};
+ accelerate=allowAcceleration&&wait_anchors(b)&&!GetEnvironmentVariableW(L"ARCHITECT_REV4_NO_WAIT",disable,8);
  auto slot=reinterpret_cast<void* volatile*>(b+StreamVT+16);DWORD old=0,tmp=0;
  if(!VirtualProtect(const_cast<void**>(slot),8,PAGE_READWRITE,&old))return false;
  auto previous=InterlockedCompareExchangePointer(slot,reinterpret_cast<void*>(&stream),reinterpret_cast<void*>(cb));
  const bool protection=VirtualProtect(const_cast<void**>(slot),8,old,&tmp)!=0;
  installed=previous==reinterpret_cast<void*>(cb)&&protection;
  fprintf(f,"MERGED stream hook=%s (local native unload + pre-publication Z correction)\n",installed?"PASS":"FAIL");
+ fprintf(f,"MERGED R4 render-job fence=%s (one +270 wait after 120ms; slow wait disables acceleration)\n",accelerate?"PASS":"disabled");
  return installed;
 }
+// The caller is the verified main render return site. No worker job is
+// cancelled, no job flags changed. Keep the original cap of two unloads/100ms.
+struct CellScan {
+ bool bad=false,fast=false,stream=false,inactive=false,failed=false,seen=false,done=false;
+ std::vector<Identity> completedNodes;
+ Scan result()const{
+  if(bad||fast)return Scan::Fast;
+  if(stream)return Scan::Streaming;
+  if(inactive)return Scan::Inactive;
+  if(failed)return Scan::Failed;
+  return seen&&done?Scan::Complete:Scan::Deferred;
+ }
+};
 static void tick(uintptr_t cv){
  if(!installed||!wanted())return;
- const auto now=GetTickCount64();if(now-lastTick<100)return;lastTick=now;
+ const auto now=GetTickCount64();if(now-lastTick<RetryFast)return;lastTick=now;
+ if(now-windowStart>=100){windowStart=now;windowCalls=0;}
  uintptr_t mgr=0,vt=0;int merged=0;
  Runtime rt{};rt.base=base;Layout live{};
  if(!rt.current(live))return;
@@ -212,72 +271,162 @@ static void tick(uintptr_t cv){
  {
   std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);if(!lock)return;
   if(!same(world,live)){reset_locked();return;}
-  // Expiry only affects forced native refresh. Revision remains for natural future streams.
-  for(auto&kv:cells)if(kv.second.until){
-   if(kv.second.until<now){kv.second.until=0;++counts.expired;}
-   else due.emplace(kv);
-  }
-  if(due.empty()){pending=false;return;}
+  counts.expired+=queue.expire(now);sync_pending();
+  due=queue.due(now);
+  if(due.empty())return;
  }
  if(!get(cv+0x770,merged)||merged<=0||!get(base+ManagerGlobal,mgr)||!mgr||
-    !get(mgr,vt)||vt!=base+ManagerVT||!manager_idle(mgr)){++counts.busy;return;}
+    !get(mgr,vt)||vt!=base+ManagerVT||!manager_idle(mgr)){++counts.managerBusy;return;}
  proc_sync::Vector v{},v2{};size_t n=0;
- if(!get(mgr+0xc008,v)||!proc_sync::count(v,MaxList,n)||!n)return;
+ if(!get(mgr+0xc008,v)||!proc_sync::count(v,MaxList,n))return;
  std::vector<uintptr_t> list(n);
- if(!read(v.begin,list.data(),n*8)||!get(mgr+0xc008,v2)||!proc_sync::same(v,v2)||!job_idle(mgr+0xc090))return;
- // Native hash buckets (16m; x/y mod 32, vertical parity), with full
- // cell AABB and manager active-list membership checks against hash collisions.
+ if((n&&!read(v.begin,list.data(),n*8))||!get(mgr+0xc008,v2)||!proc_sync::same(v,v2)||!job_idle(mgr+0xc090))return;
+ std::map<int,CellScan> scans;
  std::set<uintptr_t> local;
- for(const auto&kv:due)for(int z=0;z<2;z++){
-  const int key=kv.first,hash=((key/Cells)&31)*64+((key%Cells)&31)*2+z;
-  const uintptr_t field=mgr+8+size_t(hash)*24;
-  proc_sync::Vector a{},b{};size_t m=0;
-  if(!get(field,a)||!proc_sync::count(a,512,m)||!m)continue;
-  std::vector<uintptr_t> bucket(m);
-  if(!read(a.begin,bucket.data(),m*8)||!get(field,b)||!proc_sync::same(a,b))continue;
-  local.insert(bucket.begin(),bucket.end());
-  if(local.size()>2048){++counts.refused;return;}
+ for(const auto&kv:due){
+  const int key=kv.first;auto&scan=scans[key];
+  for(int z=0;z<2;z++){
+   const int hash=((key/Cells)&31)*64+((key%Cells)&31)*2+z;
+   const uintptr_t field=mgr+8+size_t(hash)*24;
+   proc_sync::Vector a{},b{};size_t m=0;
+   if(!get(field,a)||!proc_sync::count(a,512,m)){scan.bad=true;continue;}
+   std::vector<uintptr_t> bucket(m);
+   if((m&&!read(a.begin,bucket.data(),m*8))||!get(field,b)||!proc_sync::same(a,b)){scan.bad=true;continue;}
+   local.insert(bucket.begin(),bucket.end());
+   if(local.size()>2048){++counts.refused;return;}
+  }
  }
- unsigned nativeCalls=0;
+ bool waited=false;
+ std::map<int,bool> liveSectors;
  for(auto p:local){
-  if(nativeCalls>=2)break; // bounded per frame, no load burst
   Box b{};int key=-1;uint32_t state=0,nGroups=0;uintptr_t groups=0;
   if(!node_read(p,b,key,state,groups,nGroups))continue;
   auto it=due.find(key);if(it==due.end()||b.hi[2]<it->second.low-2||b.lo[2]>it->second.high+2)continue;
+  auto&scan=scans.at(key);scan.seen=true;
   const auto rev=it->second.rev;
-  if(state!=5)continue;
+  const Identity id{p,groups,key,b.lo[2],nGroups};
+  const auto pos=std::find(list.begin(),list.end(),p);
   {
    std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);if(!lock)return;
-   if(stamped(parsed,p,groups,key,b.lo[2],rev)||stamped(requested,p,groups,key,b.lo[2],rev))continue;
+   auto*t=tickets.find(id,rev);
+   if(t&&t->done&&state==5){scan.done=true;scan.completedNodes.push_back(id);continue;}
+   if(state!=5){
+    // State 3/4 will be handled by the engine's own stream scheduler.
+    if(pos!=list.end()){scan.stream=true;++counts.streaming;}
+    else{scan.inactive=true;++counts.inactive;}
+    continue;
+   }
+   if(pos==list.end()){scan.inactive=true;++counts.inactive;continue;}
+   const auto decision=tickets.decision(id,rev,now);
+   if(decision==Decision::Done){scan.done=true;scan.completedNodes.push_back(id);continue;}
+   if(decision==Decision::Delay){scan.stream=true;continue;}
+   if(decision==Decision::Exhausted||decision==Decision::Full){scan.failed=true;++counts.exhausted;continue;}
   }
   ++counts.candidates;
-  if(!native_groups_ready(groups,nGroups)){++counts.refused;continue;}
-  // Native manager loop immediately follows our verified main render site;
-  // same idle fences as manager/unloader, plus exact list membership recheck.
-  Box b2{};int k2=-1;uint32_t s2=0,n2=0;uintptr_t g2=0,current=0,entry=0;
-  const auto pos=std::find(list.begin(),list.end(),p);
-  if(pos==list.end()||!get(v.begin+size_t(pos-list.begin())*8,entry)||entry!=p||
-    !get(base+ManagerGlobal,current)||current!=mgr||!job_idle(mgr+0xc090)||
-    !get(mgr+0xc008,v2)||!proc_sync::same(v,v2)||
-    !node_read(p,b2,k2,s2,g2,n2)||s2!=5||k2!=key||g2!=groups||n2!=nGroups||
-    std::memcmp(&b,&b2,sizeof b)||!job_idle(p+0x270)||!job_idle(p+0x278)||!job_idle(p+0x280)){
-   ++counts.busy;continue;
+  if(windowCalls>=2){scan.fast=true;continue;}
+  // Validate membership *before* checking/waiting jobs; an off-screen node
+  // is never forced into the active list.
+  auto valid=[&](){
+   Layout currentWorld{};
+   Box b2{};int k2=-1;uint32_t s2=0,n2=0;uintptr_t g2=0,current=0,entry=0;
+   return rt.current(currentWorld)&&same(live,currentWorld)&&pos!=list.end()&&get(v.begin+size_t(pos-list.begin())*8,entry)&&entry==p&&
+    get(base+ManagerGlobal,current)&&current==mgr&&job_idle(mgr+0xc090)&&
+    get(mgr+0xc008,v2)&&proc_sync::same(v,v2)&&
+    node_read(p,b2,k2,s2,g2,n2)&&s2==5&&k2==key&&g2==groups&&n2==nGroups&&
+    !std::memcmp(&b,&b2,sizeof b);
+  };
+  if(!valid()){++counts.identity;++counts.busy;scan.fast=true;continue;}
+  // Rev3 rejected all active group jobs. Retain the same guard.
+  if(!native_groups_ready(groups,nGroups)){++counts.groupBusy;scan.inactive=true;continue;}
+  // Never unload a node merely to discover that the terrain journal is stale.
+  const int sk=sector(key);
+  auto test=liveSectors.find(sk);
+  if(test==liveSectors.end()){
+   std::shared_ptr<const brush::SectorHeights> ss;
+   {std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);if(!lock)return;
+    auto sec=sectors.find(sk);if(sec!=sectors.end())ss=sec->second;}
+   test=liveSectors.emplace(sk,ss&&live_sector(rt,live,sk,*ss)).first;
   }
-  // No plugin mutex across native code: callbacks may run during native waits.
-  ++nativeCalls;
-  if(reinterpret_cast<Unload>(base+UnloadRva)(reinterpret_cast<void*>(p))){
-   ++counts.unloaded;std::lock_guard<std::mutex> lock(mutex);requested[p]={groups,key,b.lo[2],rev};
-  }else ++counts.busy;
+  if(!test->second){++counts.stale;scan.inactive=true;continue;}
+  auto j0=job_state(p+0x270),j1=job_state(p+0x278),j2=job_state(p+0x280);
+  if(j1!=JobState::Idle||j2!=JobState::Idle||j0==JobState::Invalid){
+   ++counts.jobOther;++counts.busy;scan.fast=true;continue;
+  }
+  if(j0==JobState::Busy){
+   ++counts.job270;
+   // Native job 270 is also executed synchronously in the render phase;
+   // native insertion waits on this holder. Only wait for this known fence,
+   // one wait per frame and per 100ms, after 120ms of normal retries.
+   // Native wait itself has no timeout: if it returns slowly, disable the
+   // accelerator for the rest of the session. Never wait on 278/280 here.
+   if(!accelerate||waited||now-lastWait<100||now-it->second.published<120){
+    ++counts.busy;scan.fast=true;continue;
+   }
+   waited=true;lastWait=now;++counts.waits;
+   const auto start=GetTickCount64();
+   const bool ok=native_wait(p+0x270);
+   const auto elapsed=GetTickCount64()-start;
+   max_counter(counts.waitMaxMs,elapsed);
+   if(!ok||elapsed>12){accelerate=false;++counts.slowWait;}
+   if(!ok||!valid()||!native_groups_ready(groups,nGroups)||
+      !job_idle(p+0x270)||!job_idle(p+0x278)||!job_idle(p+0x280)){
+    ++counts.busy;scan.fast=true;continue;
+   }
+  }
+  // Last revalidation. No journal lock is held during any native call.
+  if(!valid()||!native_groups_ready(groups,nGroups)||!job_idle(p+0x270)||!job_idle(p+0x278)||!job_idle(p+0x280)){
+   ++counts.identity;++counts.busy;scan.fast=true;continue;
+  }
+  {
+   std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);if(!lock)return;
+   auto c=queue.cells.find(key);
+   if(c==queue.cells.end()||!c->second.dirty||c->second.rev!=rev)continue;
+   if(auto*t=tickets.find(id,rev);t&&t->attempts)++counts.retried;
+   if(!tickets.begin(id,rev,GetTickCount64())){scan.fast=true;continue;}
+  }
+  ++windowCalls;scan.stream=true;
+  const bool ok=reinterpret_cast<Unload>(base+UnloadRva)(reinterpret_cast<void*>(p));
+  if(ok)++counts.unloaded;else{++counts.nativeBusy;++counts.busy;}
+  {
+   std::lock_guard<std::mutex> lock(mutex);
+   tickets.native_result(id,rev,GetTickCount64(),ok);
+  }
+  if(!ok)scan.fast=true;
+ }
+ {
+  std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);if(!lock)return;
+  // Do not complete an empty bucket immediately after a stroke: native
+  // manager may still be adding visible cells. Let one short grace window pass.
+  for(auto&kv:scans){
+   auto state=kv.second.result();
+   if(state==Scan::Complete)for(const auto&id:kv.second.completedNodes){
+    auto*t=tickets.find(id,due.at(kv.first).rev);
+    if(!t||!t->done){state=Scan::Streaming;break;}
+   }
+   if(state==Scan::Deferred&&now-due.at(kv.first).published<250)state=Scan::Inactive;
+   if(queue.observe(kv.first,due.at(kv.first).rev,now,state)){
+    if(state==Scan::Complete)++counts.complete;else ++counts.deferred;
+   }
+  }
+  sync_pending();
  }
 }
 static void report(FILE*f){
+ static uint64_t lastReport=0;
+ const auto now=GetTickCount64();if(now-lastReport<500)return;lastReport=now;
  const unsigned published=counts.published.exchange(0), candidates=counts.candidates.exchange(0),
  unloaded=counts.unloaded.exchange(0),busy=counts.busy.exchange(0), refused=counts.refused.exchange(0),
  callbacks=counts.callbacks.exchange(0),shifted=counts.shifted.exchange(0),off=counts.offGround.exchange(0),
  cross=counts.crossCell.exchange(0),stale=counts.stale.exchange(0),bad=counts.badBuffer.exchange(0),
- expired=counts.expired.exchange(0),resets=counts.reset.exchange(0);
- if(published||candidates||unloaded||callbacks||shifted||refused||stale||bad||expired||resets)
-  fprintf(f,"MERGED published=%u candidates=%u unloaded=%u busy=%u refused=%u callbacks=%u shifted=%u offGround=%u crossCell=%u stale=%u badBuffer=%u expired=%u reset=%u\n",
-   published,candidates,unloaded,busy,refused,callbacks,shifted,off,cross,stale,bad,expired,resets);
+ expired=counts.expired.exchange(0),resets=counts.reset.exchange(0),
+ complete=counts.complete.exchange(0),deferred=counts.deferred.exchange(0),inactive=counts.inactive.exchange(0),
+ streaming=counts.streaming.exchange(0),j270=counts.job270.exchange(0),other=counts.jobOther.exchange(0),
+ group=counts.groupBusy.exchange(0),identity=counts.identity.exchange(0),manager=counts.managerBusy.exchange(0),
+ native=counts.nativeBusy.exchange(0),retried=counts.retried.exchange(0),exhausted=counts.exhausted.exchange(0),
+ waits=counts.waits.exchange(0),slow=counts.slowWait.exchange(0),waitMax=counts.waitMaxMs.exchange(0),
+ pubMax=counts.publishToParseMaxMs.exchange(0),loadMax=counts.unloadToParseMaxMs.exchange(0);
+ if(published||candidates||unloaded||callbacks||shifted||refused||stale||bad||expired||resets||complete||deferred||inactive||streaming||manager)
+  fprintf(f,"MERGED published=%u candidates=%u unloaded=%u busy=%u refused=%u callbacks=%u shifted=%u offGround=%u crossCell=%u stale=%u badBuffer=%u expired=%u reset=%u pending=%u complete=%u deferred=%u inactive=%u streaming=%u job270=%u jobOther=%u groupBusy=%u identity=%u managerBusy=%u nativeBusy=%u retried=%u exhausted=%u waits=%u slowWait=%u waitMaxMs=%u publishToParseMaxMs=%u unloadToParseMaxMs=%u\n",
+   published,candidates,unloaded,busy,refused,callbacks,shifted,off,cross,stale,bad,expired,resets,pendingCells.load(),complete,deferred,inactive,streaming,j270,other,group,identity,manager,native,retried,exhausted,waits,slow,waitMax,pubMax,loadMax);
 }
 }
