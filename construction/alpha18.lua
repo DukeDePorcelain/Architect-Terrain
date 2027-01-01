@@ -96,7 +96,7 @@ end
 local function entities(r)
  local ids={}
  if r.id then ids[#ids+1]=r.id end
- for _,id in ipairs(r.ids or {}) do ids[#ids+1]=id end
+ for _,list in ipairs({r.ids or {},r.estateDoorHosts or {},r.hidden or {}}) do for _,id in ipairs(list) do ids[#ids+1]=id end end
  return ids
 end
 function B:own(r)
@@ -113,16 +113,32 @@ function B:live(r)
  for id,e in pairs(r.owned) do if System.GetEntity(id)~=e then return false end end
  return true
 end
+-- Only retire entities whose object identity we captured at spawn. The engine
+-- may defer deletion to the next frame. Never issue a second delete on a reused ID.
+B.retiring={}
+function B:drain()
+ for id,q in pairs(self.retiring) do
+  if System.GetEntity(id)~=q.e then self.retiring[id]=nil
+  else
+   q.age=q.age+1
+   if q.age==5 or q.age==15 then pcall(System.RemoveEntity,id) end
+   if q.age>=30 then self.locked=true;self.retiring[id]=nil;log("REMOVE unresolved uid="..q.uid.." id="..tostring(id)) end
+  end
+ end
+end
 function B:remove(r)
  local ok=true
- for id,e in pairs(r.owned or {}) do
+ local function retire(id,e)
+  if not e or self.retiring[id] then return end
   local current=System.GetEntity(id)
   if current==e then
-   local removed=pcall(System.RemoveEntity,id)
-   if not removed or System.GetEntity(id)==e then ok=false end
-  elseif current~=nil then ok=false end -- never remove a reused ID
+   pcall(System.RemoveEntity,id)
+   if System.GetEntity(id)==e then self.retiring[id]={e=e,age=0,uid=r.uid} end
+  elseif current~=nil then ok=false end
  end
- if not ok then self.locked=true;log("REMOVE identity/lifetime failure; locked") end
+ for _,id in ipairs(r.estateDoorHosts or {}) do retire(id,(r.owned or {})[id]) end
+ for id,e in pairs(r.owned or {}) do if System.GetEntity(id)==e then retire(id,e) end end
+ if not ok then log("REMOVE reused ID skipped") end
  return ok
 end
 function B:spawn(r,staged)
@@ -232,15 +248,31 @@ end
 local function footprint(r)
  local c=A.catalog[r.i];if not c then return nil end
  local ox,oy,oz,hx,hy,yaw=0,0,0,nil,nil,r.a
- if c[6]=="building12" and c[1]=="house_1s_2r_a" then
+ if c[6]=="building12" then
   local p=(A.buildingParts or {})[r.i];p=p and p[1]
   -- Exact measured floor proxy 310 from the user's CGF (not roof/eaves).
-  if not p or p[1]~="objects/manmade/structures/living/houses/house_1s_2r_a.cgf" or
+  if not p or p[1]~=c[2] or
     math.abs(p[5])>.0001 or math.abs(p[6])>.0001 or math.abs(p[8]-1)>.0001 or math.abs(p[9]-1)>.0001 or math.abs(p[10]-1)>.0001 then return nil end
   yaw=r.a+p[7]
-  ox=p[2]*math.cos(r.a)-p[3]*math.sin(r.a)+.00555*math.cos(yaw)-.44223*math.sin(yaw)
-  oy=p[2]*math.sin(r.a)+p[3]*math.cos(r.a)+.00555*math.sin(yaw)+.44223*math.cos(yaw)
-  oz=p[4]-.10348;hx,hy=6.03456/2,12.60838/2
+  local x,y,z=.00555,.44223,-.10348
+  hx,hy=6.03456/2,12.60838/2
+  if c[1]~="house_1s_2r_a" then
+   -- arch14Data is local in the SAME chunk as this suffix in the PAK.
+   local data=arch14Data and arch14Data[c[1]]
+   local l,b,h,t=math.huge,math.huge,-math.huge,-math.huge
+   local count=0
+   for _,v in ipairs(data and data.boxes or {}) do
+    if v[6]>=1 and math.min(v[4],v[5])<1.2 and v[3]-v[6]/2<1.1 then
+     count=count+1;l=math.min(l,v[1]-v[4]/2);h=math.max(h,v[1]+v[4]/2)
+     b=math.min(b,v[2]-v[5]/2);t=math.max(t,v[2]+v[5]/2)
+    end
+   end
+   if count<3 or h-l<2 or t-b<2 or h-l>40 or t-b>40 then log("GRASS no qualified perimeter "..c[1]);return nil end
+   x,y,z=(l+h)/2,(b+t)/2,0;hx,hy=(h-l)/2-.12,(t-b)/2-.12
+  end
+  ox=p[2]*math.cos(r.a)-p[3]*math.sin(r.a)+x*math.cos(yaw)-y*math.sin(yaw)
+  oy=p[2]*math.sin(r.a)+p[3]*math.cos(r.a)+x*math.sin(yaw)+y*math.cos(yaw)
+  oz=p[4]+z
  elseif c[6]=="home" or c[6]=="empty" then
   -- Existing cabin kit wall extents, same local transform as collision code.
   local lx,ly,hx0,hy0=math.huge,math.huge,-math.huge,-math.huge
@@ -274,13 +306,14 @@ function B:grassPoll()
  local epoch=gc("epoch")
  if not int(epoch) or epoch<=0 then self.grassEpoch=nil;self.grassApplied=false;return end
  if self.grassEpoch~=epoch then
-  self.grassEpoch=epoch;self.grassDirty=true;self.grassBackoff=0;self.grassTransfer=nil;self.grassApplied=false;self.grassSerial=0;self.grassRevision=0
+  self.grassEpoch=epoch;self.grassDirty=true;self.grassBackoff=0;self.grassTransfer=nil;self.grassApplied=false;self.grassSerial=math.max(self.grassSerial or 0,gc("ack") or 0);self.grassRevision=math.max(self.grassRevision or 0,gc("revision") or 0)
  end
  if (self.grassBackoff or 0)>0 then self.grassBackoff=self.grassBackoff-1;return end
  -- A new committed scene supersedes unfinished stage (not active native masks).
  if self.grassDirty then
   self.grassDirty=false;self.grassRevision=(self.grassRevision or 0)+1
   self.grassTransfer={rows=self:maskSnapshot(),rev=self.grassRevision,offset=0}
+  log("GRASS snapshot revision="..self.grassRevision.." masks="..#self.grassTransfer.rows)
  end
  local t=self.grassTransfer;if not t then return end
  if t.wait then
@@ -331,7 +364,7 @@ end
 -- One transaction = exact removed records + exact new record descriptors.
 -- Spawn before touching storage or removing prior entities; undo uses inverse.
 function B:transaction(before,after)
- if not self.loaded or self.locked or A:level()~=self.map then return false end
+ if not self.loaded or self.locked or next(self.retiring) or A:level()~=self.map then return false end
  local remove,keep,ids={},{},{}
  for _,r in ipairs(self.rows) do ids[r.uid]=r end
  for _,r in ipairs(before) do
@@ -386,13 +419,14 @@ function B:search()
 end
 function B:select(i)
  if not modelok(i) then return false end
- self.index=i;self.yaw=0;self.offset=0;self.anchor=nil;self.moving=nil;self.line=false;self.ghostKey=nil
+ self.lastIndex=i;self.index=i;self.yaw=0;self.offset=0;self.anchor=nil;self.moving=nil;self.line=false;self.ghostKey=nil
  log("SELECT "..i.." "..A.catalog[i][1]);return true
 end
 function B:step(d)
  for j,i in ipairs(self.catalog) do if i==self.index then return self:select(self.catalog[(j-1+d)%#self.catalog+1]) end end
 end
 function B:stop()
+ self.waitRemoval=nil
  local wasActive=self.active
  if self.active then
   self.active=false;
@@ -409,8 +443,8 @@ function B:start()
  self.query="";self.cursor=1;self:search()
  local preferred
  for _,i in ipairs(self.catalog) do if A.catalog[i][6]=="building12" and A.catalog[i][1]=="house_1s_2r_a" then preferred=i;break end end
- self:select(preferred or self.catalog[1])
- self.active=true;A.nativeActive=true
+ self:select(modelok(self.lastIndex or 0) and self.lastIndex or preferred or self.catalog[1])
+ self.hiddenGhost=false;self.active=true;A.nativeActive=true
  A:installInputGuard()
  self.spec={info={already="Architect18",cancelled="",raised="",aim="",blocked="",limit=""},atMax=function() return false end,
    confirm=function() end,onCancel=function() B:stop() end}
@@ -520,7 +554,7 @@ function B:command(w)
   elseif op==17 then self.cursor=math.max(1,math.min(#self.matches,self.cursor+(arg<0 and -1 or 1))) end
   return true
  end
- if w.panel==1 then return false end
+ if w.panel==1 and op~=10 and op~=11 then return false end
  if op==18 or op==19 then if w.grass~=1 then return false end;return self:grassStroke(w,op==19) end
  if op==1 then return self:place(self:target(w))
  elseif op==2 then self.anchor=nil;self.moving=nil;self.ghostKey=nil;return true
@@ -542,9 +576,11 @@ local function wire()
  if cv("active")~=1 then return nil end
  local w={}
  for _,k in ipairs({"active","session","tick","seq","op","arg","x","y","z","px","py","pz","dx","dy","dz","valid","panel","grass"}) do w[k]=cv(k);if not w[k] or w[k]%1~=0 or math.abs(w[k])>1000000000 then return nil end end
+ w.action=cv("action") or 0
  return w
 end
 function B:poll()
+ self:drain()
  -- A new legacy record table is also a load boundary if the event router
  -- cached the previous OnGameplayStarted callback.
  if self.loaded and (not A.ready or self.legacyRecords~=A.records) then
@@ -553,7 +589,7 @@ function B:poll()
   for _,r in ipairs(self.rows) do for id,e in pairs(r.owned or {}) do
    if System.GetEntity(id)==e then pcall(System.RemoveEntity,id);if System.GetEntity(id)==e then lingering=true end end
   end end
-  self.rows={};self.undo={};self.redo={};self.grassRows={};self.grassDirty=true;self.grassApplied=false;self.loaded=false;self.locked=lingering;self.disk=nil;self.session=0;self.lastTick=-1
+  self.retiring={};self.rows={};self.undo={};self.redo={};self.grassRows={};self.grassDirty=true;self.grassApplied=false;self.loaded=false;self.locked=lingering;self.disk=nil;self.session=0;self.lastTick=-1
  end
  -- Old Architect restore is preserved, new scene is separate. Retry only
  -- until old map is ready; malformed/failed scene locks until reload.
@@ -572,36 +608,41 @@ function B:poll()
   return
  end
  if not A:isBuilding() then self:stop();return end
- self.panel=w.panel==1;self.grassMode=w.grass==1
+ self.panel=w.panel==1;self.grassMode=w.grass==1;self.action=w.action or 0
+ if self.waitRemoval then
+  if next(self.retiring) then return end
+  if self.waitRemoval==w.seq then set("result",1);set("ack",self.waitRemoval) end
+  self.waitRemoval=nil
+ end
  if w.seq>self.seen then
   self.seen=w.seq
   local ok,res=pcall(self.command,self,w)
   if not ok then self.locked=true;log("COMMAND exception: "..tostring(res)) end
   log("CMD session="..w.session.." seq="..w.seq.." op="..w.op.." result="..tostring(ok and res))
+  if ok and res and next(self.retiring) then self.waitRemoval=self.seen;return end
   set("result",ok and res and 1 or -1);set("ack",self.seen)
-  if self.locked then self:stop();return end
+  if self.locked then return end
  end
- local ok,err=pcall(self.preview,self,self:target(w),self.panel or self.grassMode)
+ local hide=self.panel or self.grassMode or self.action>0
+ if hide and self.hiddenGhost then return end
+ self.hiddenGhost=hide
+ local ok,err=pcall(self.preview,self,not hide and self:target(w) or nil,hide)
  if not ok then log("PREVIEW failed: "..tostring(err));self:stop() end
 end
 function B:draw()
  if not self.active or not A:isBuilding() then return end
  local function row(i,s,on)
-  System.DrawText(32,190+i*24,s,2,on and 1 or .8,on and .88 or .9,on and .45 or 1,1)
+  System.DrawText(32,62+i*24,s,2,on and 1 or .8,on and .88 or .9,on and .45 or 1,1)
  end
- if self.grassMode and not self.panel then
-  row(0,"GRASS | H: back to objects | LMB remove / RMB restore",true)
-  row(1,string.format("Manual stamps %d/%d | Undo %d / Redo %d",#(self.grassRows or {}),MAX_GRASS,#self.undo,#self.redo))
-  row(2,self.grassLocked and "Profile locked" or self.grassApplied and "Native snapshot accepted; mesh updates asynchronously" or "Waiting for vegetation bridge")
+ if self.action==3 then return end
+ if self.grassMode and not self.panel then return end
+ local c=A.catalog[self.index]
+ if not self.panel then
+  if self.action==0 then row(0,string.format("%s   %.0f°   grid %.1f   Z %+.1f   %s",c[1],self.yaw*180/math.pi,self.grid,self.offset,self.line and (self.anchor and "LINE B" or "LINE A") or ""),true) end
   return
  end
- local c=A.catalog[self.index]
- local collision=c[6]=="building12" and (c[1]=="house_1s_2r_a" and "BOX BASE" or "BOX TEST") or c[6] and "KIT" or "ASSET PHYS TEST"
- row(0,string.format("CONSTRUCTION | #%d %s | %s [%s]",self.index,c[1],c[4],collision),true)
- row(1,string.format("Yaw %.0f | Grid %.1f | Z %+.1f | Objects %d | Undo %d / Redo %d",self.yaw*180/math.pi,self.grid,self.offset,#self.rows,#self.undo,#self.redo))
- row(2,self.moving and "MOVE: click ground to confirm" or self.line and (self.anchor and "LINE: choose end" or "LINE: click start") or "SINGLE | "..(self.note or ""))
  if self.panel then
-  row(3,"Search: "..self.query.." | Up/Down / Enter | Tab close",true)
+  row(3,"Search: "..self.query.." | Up/Down / Enter | Tab",true)
   local first=math.floor((self.cursor-1)/8)*8+1
   for j=first,math.min(first+7,#self.matches) do local k=self.matches[j];local v=A.catalog[k];row(4+j-first,(j==self.cursor and "> " or "  ")..k.." "..v[1].." | "..v[4],j==self.cursor) end
   if #self.matches==0 then row(4,"No entries") end
@@ -624,7 +665,7 @@ function A:OnGameplayStarted(...)
  local lingering=false
  for _,r in ipairs(B.rows) do for id,e in pairs(r.owned or {}) do if System.GetEntity(id)==e then pcall(System.RemoveEntity,id);if System.GetEntity(id)==e then lingering=true end end end end
  -- Never remove reused IDs from a prior world.
- B.rows={};B.undo={};B.redo={};B.grassRows={};B.grassDirty=true;B.grassApplied=false;B.loaded=false;B.locked=lingering;B.disk=nil;B.session=0;B.lastTick=-1;B.quiet=0
+ B.retiring={};B.rows={};B.undo={};B.redo={};B.grassRows={};B.grassDirty=true;B.grassApplied=false;B.loaded=false;B.locked=lingering;B.disk=nil;B.session=0;B.lastTick=-1;B.quiet=0
  return oldGameplay(self,...)
 end
 -- Ensure registration uses overridden method (existing listener uses method name).

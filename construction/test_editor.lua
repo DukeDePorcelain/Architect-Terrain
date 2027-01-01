@@ -8,6 +8,9 @@ ent_terrain=1;ent_static=2
 local function newEntity()
  nextId=nextId+1
  local e={id=nextId}
+ function e:GetName() return self.name or "" end
+ function e:PhysicalizeThis() end
+ function e:SetInteractiveCollisionType() end
  function e:SetPos(p) self.pos=p end
  function e:SetAngles(a) self.a=a end
  function e:GetLocalBBox() return {x=-.5,y=-.5,z=-.5},{x=.5,y=.5,z=.5} end
@@ -19,9 +22,10 @@ end
 System={
  LogAlways=function(s) messages[#messages+1]=s end,
  AddCCommand=function() end, DrawText=function() end,
+ GetEntities=function() return entities end,
  GetEntity=function(id) return entities[id] end,
  RemoveEntity=function(id) entities[id]=nil end,
- SpawnEntity=function(x) if failSpawn then return nil end; return newEntity() end,
+ SpawnEntity=function(x) if failSpawn then return nil end; local e=newEntity();e.name=x.name;return e end,
  GetCVar=function(k) return vars[k] end,
  SetCVar=function(k,v) vars[k]=tonumber(v) end,
 }
@@ -49,8 +53,10 @@ mercenaries={CampHouseWallCollider="crate",HandlePlacementAction=function()end,
  GhostSetValid=function(self,v) self.valid=v end,
  EndPlacement=function(self) self.ActivePlacement=nil;for _,g in ipairs(self.GhostParts or {}) do entities[g.ent.id]=nil end;self.GhostParts={} end,
 }
-dofile(dir.."/backend/architect.lua")
-dofile(dir.."/alpha18.lua")
+local function read(path)
+ local f=assert(io.open(path,"rb"));local s=f:read("*a");f:close();return (s:gsub("^\239\187\191",""))
+end
+assert((loadstring or load)(read(arg[2] or dir.."/backend/architect.lua").."\n"..read(dir.."/alpha18.lua")))()
 local A,B=Architect,Architect18
 local function check(x,msg) assert(x,msg or (messages[#messages] or "check")) end
 local function num(t) local n=0;for _ in pairs(t) do n=n+1 end;return n end
@@ -62,6 +68,18 @@ check(B:start());local i=B.index
 check(A.catalog[i][1]=="house_1s_2r_a")
 check(B:place({x=111,y=120,z=20}));check(rows()==1)
 local first=B.rows[1];local count=num(first.owned);check(#first.hidden>0 and count>20)
+if arg[2] then check(#first.estateDoorHosts==2);for _,id in ipairs(first.estateDoorHosts) do check(first.owned[id]==entities[id]) end end
+local footprints=0
+for _,k in ipairs(B.catalog) do
+ local c=A.catalog[k]
+ if c[6]=="building12" then
+  local original=first.i;first.i=k
+  local m=B:maskSnapshot();first.i=original
+  check(#m==1,c[1])
+  footprints=footprints+#m
+ end
+end
+check(footprints>=(arg[2] and 10 or 1))
 local masks=B:maskSnapshot();check(#masks==1 and masks[1][1]==1 and masks[1][5]==3017 and masks[1][6]==6304)
 check(math.abs(masks[1][2]-111006)<=1 and math.abs(masks[1][3]-120442)<=1)
 -- A native receiver emulator checks actual Lua snapshot fields and ACKs.
@@ -102,7 +120,14 @@ failStore=true;stroke.op=18;check(not B:command(stroke));check(#B.grassRows==0);
 
 local disk=store[B.tag];check(disk:find("^AT18SC1;"))
 local oldids={};for id in pairs(first.owned) do oldids[#oldids+1]=id end
+local delayed=(first.estateDoorHosts or {})[1] or oldids[1]
+local remove=System.RemoveEntity
+System.RemoveEntity=function(id) if id~=delayed then remove(id) end end
 check(B:history(false) and rows()==0);pump();check(#delivered==0)
+check(B.retiring[delayed] and entities[delayed])
+System.RemoveEntity=remove
+for j=1,6 do B:drain() end
+check(not B.retiring[delayed])
 for _,id in ipairs(oldids) do check(entities[id]==nil) end
 check(B:history(true) and rows()==1);pump();check(#delivered==1)
 check(B.rows[1].uid==first.uid and num(B.rows[1].owned)==count)
@@ -140,7 +165,16 @@ B:poll();check(B.active and vars.at18_ready==7 and vars.at18_ack==4)
 vars.at18_op=1;vars.at18_valid=1;vars.at18_x=180000;vars.at18_y=180000;vars.at18_z=20000
 vars.at18_seq=5;vars.at18_tick=2;B:poll();check(rows()==6 and vars.at18_ack==5)
 vars.at18_tick=3;B:poll();check(rows()==6)
+local last=B.rows[6]
+aimId=next(last.owned)
+delayed=(last.estateDoorHosts or {})[1] or aimId
+System.RemoveEntity=function(id) if id~=delayed then remove(id) end end
+vars.at18_op=9;vars.at18_seq=6;vars.at18_tick=4;vars.at18_dx=1000000;vars.at18_px=180000;vars.at18_py=180000;vars.at18_pz=25000
+B:poll();check(rows()==5 and vars.at18_ack==5 and B.waitRemoval==6)
+System.RemoveEntity=remove
+for i=1,6 do vars.at18_tick=4+i;B:poll() end
+check(vars.at18_ack==6 and vars.at18_result==1 and not entities[delayed])
 for i=1,6 do B:poll() end;check(not B.active and vars.at18_ready==0)
 -- Corrupt scene refuses writes and restore, without deleting saved data.
 B.rows={};B.loaded=false;B.locked=false;store[B.tag]="AT18SC1;bad";B:load();check(B.locked and not B.loaded and store[B.tag]=="AT18SC1;bad")
-print("PASS: actual 1.4 Lua backend, house proxy count="..count..", placement/move/delete, grouped fence undo/redo, save backup/rollback, grid/search, replay, session ACK/dedup/expiry, corruption; grass footprint, brush/restore history, native snapshot ACK, profile failure/reload")
+print("PASS: actual Lua backend, house proxy count="..count..", placement/move/delete, grouped fence undo/redo, save backup/rollback, grid/search, replay, session ACK/dedup/expiry, corruption; grass footprint, brush/restore history, native snapshot ACK, profile failure/reload")

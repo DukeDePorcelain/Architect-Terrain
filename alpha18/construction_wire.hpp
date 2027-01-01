@@ -6,15 +6,15 @@
 namespace construction {
 // Fields shared with the Lua bridge. All are signed 32 bit integer CVars.
 // World positions in millimetres, direction in millionths. No entity pointers.
-enum Field { Active, Session, Tick, Seq, Op, Arg, X,Y,Z,PX,PY,PZ,DX,DY,DZ,Valid,Panel,GrassTool,Ack,Ready,Result, Count };
+enum Field { Active, Session, Tick, Seq, Op, Arg, X,Y,Z,PX,PY,PZ,DX,DY,DZ,Valid,Panel,GrassTool,ActionId,Ack,Ready,Result, Count };
 inline constexpr const char* names[Count]={
  "at18_active","at18_session","at18_tick","at18_seq","at18_op","at18_arg",
  "at18_x","at18_y","at18_z","at18_px","at18_py","at18_pz","at18_dx","at18_dy","at18_dz",
- "at18_valid","at18_panel","at18_grass","at18_ack","at18_ready","at18_result"};
+ "at18_valid","at18_panel","at18_grass","at18_action","at18_ack","at18_ready","at18_result"};
 enum Command { None, Place, Cancel, Next, Prev, Rotate, Grid, Line, Move, Delete, Undo, Redo, Height, SearchChar, SearchBack, SearchClear, SearchSelect, SearchStep, GrassHide, GrassRestore };
 struct Target {
  int x=0,y=0,z=0,px=0,py=0,pz=0,dx=0,dy=0,dz=0;
- bool valid=false,panel=false,grass=false;
+ bool valid=false,panel=false,grass=false;int action=0;
 };
 inline bool quantize(double x,double scale,int& out) {
  if(!std::isfinite(x)||std::abs(x*scale)>1000000000.)return false;
@@ -51,7 +51,8 @@ public:
   ready_=ready;ack_=ack;
   if(ready==session_&&busy()&&ack==pending_.seq){complete(result);}
   // Never resend an unacknowledged mutation; force explicit exit/re-enter.
-  if(busy()&&(now<pending_.when||now-pending_.when>500)){fault_=true;complete(-2);}
+  const bool removal=pending_.op==Delete||pending_.op==Place||pending_.op==Undo||pending_.op==Redo;
+  if(busy()&&(now<pending_.when||now-pending_.when>(removal?2200u:500u))){fault_=true;complete(-2);}
  }
  std::array<int,Count> wire(Target t,int tick,uint64_t now)const{
   std::array<int,Count> v{};
@@ -59,7 +60,7 @@ public:
   v[Active]=live(now)?1:0;
   if(v[Active]&&busy()){t=pending_.target;v[Op]=pending_.op;v[Arg]=pending_.arg;}
   v[X]=t.x;v[Y]=t.y;v[Z]=t.z;v[PX]=t.px;v[PY]=t.py;v[PZ]=t.pz;
-  v[DX]=t.dx;v[DY]=t.dy;v[DZ]=t.dz;v[Valid]=t.valid?1:0;v[Panel]=t.panel?1:0;v[GrassTool]=t.grass?1:0;
+  v[DX]=t.dx;v[DY]=t.dy;v[DZ]=t.dz;v[Valid]=t.valid?1:0;v[Panel]=t.panel?1:0;v[GrassTool]=t.grass?1:0;v[ActionId]=t.action;
   return v;
  }
 };

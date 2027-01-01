@@ -43,19 +43,19 @@ int main(){
  words[0x1020]=0x2000;words[0x20a8]=0x3000;words[0x3000]=b+0x3dce830;
  for(auto p:std::array<std::pair<uintptr_t,uintptr_t>,5>{{{VSystem+79*8,0x9ae640},{0x3dce830+3*8,0xb9baa4},{0x3dce830+23*8,0x9df788},{0x3a7e638+2*8,0x1a723b0},{0x3a7e638+3*8,0x1a73610}}})words[b+p.first]=b+p.second;
  init(b);CHECK(status().supported);find_fn=find_mock;register_fn=reg_mock;
- CHECK(begin(100));Target t{};t.valid=true;t.x=251000;update(t,100);tick(100);
- CHECK(variables.size()==Count&&val(Active)==1&&val(Session)==1&&val(X)==251000);
+ CHECK(begin(100));Target t{};t.valid=true;t.x=251000;t.action=3;update(t,100);tick(100);
+ CHECK(variables.size()==Count&&val(Active)==1&&val(Session)==1&&val(X)==251000&&val(ActionId)==3);
  val(Ready)=1;val(Ack)=0;tick(130);CHECK(status().ready);
  CHECK(command(Place,0,t,132));Target t2=t;t2.x=270000;update(t2,140);tick(160);
- CHECK(val(Seq)==1&&val(Op)==Place&&val(X)==251000);
+ CHECK(val(Seq)==1&&val(Op)==Place&&val(X)==251000&&val(ActionId)==3);
  val(Ack)=1;val(Result)=1;tick(190);CHECK(!status().busy&&status().result==1&&val(X)==270000);
  freecam::active=false;tick(220);CHECK(val(Active)==0&&!wanted());
  freecam::active=true;CHECK(begin(250));update(t,250);tick(250);CHECK(val(Session)==2&&val(Active)==1);
  val(Ready)=2;val(Ack)=0;tick(280);CHECK(status().ready);
  CHECK(command(Delete,0,t,281));update(t,500);tick(500); // still pending
- update(t,810);tick(810);CHECK(val(Active)==0&&status().fault);
- stop();CHECK(begin(850));update(t,850);tick(850);CHECK(val(Session)==3);
+ update(t,810);tick(810);CHECK(status().busy);update(t,2500);tick(2500);CHECK(val(Active)==0&&status().fault);
+ stop();CHECK(begin(2550));update(t,2550);tick(2550);CHECK(val(Session)==3);
  // foreign lifetime/vtable mismatch must not invoke/write through it
- variables.at(names[X])->vt=123;tick(880);CHECK(status().fault&&!status().supported);
+ variables.at(names[X])->vt=123;tick(2580);CHECK(status().fault&&!status().supported);
  std::puts("PASS: actual CVar bridge with fake console, registration, ACK, frozen target, capture expiry, timeout, vtable refusal");
 }

@@ -43,12 +43,17 @@ static void main_tick(){
   for(int i=0;i<Count;++i){
    uintptr_t v=find(c,names[i].c_str());
    if(v){if(objects[i]!=v){failed=true;enabled=false;stateForHud=-1;return;}}
-   else v=reg(c,names[i].c_str(),0,0,"Architect Alpha18 Rev2 vegetation snapshot",nullptr);
+   else v=reg(c,names[i].c_str(),0,0,"Architect Alpha18 Rev3 vegetation snapshot",nullptr);
    if(!construction_bridge::valid_object(v)||find(c,names[i].c_str())!=v){failed=true;enabled=false;stateForHud=-1;return;}
    objects[i]=v;
   }
   registered=true;store(Epoch,0);store(Ack,0);store(Result,0);store(Next,0);
  }
+ // Idle lane only needs epoch and serial. Verify all fields before receiving any batch.
+ int probe=0;
+ if(find(c,names[Serial].c_str())!=objects[Serial]||!construction_bridge::valid_object(objects[Serial])||!load(Serial,probe)){enabled=false;stateForHud=-1;return;}
+ const bool idle=probe==seen&&world.terrain&&state==13&&resetSeen==merged_sync::worldSerial.load();
+ if(idle){Runtime check{};check.base=base;Layout current{};if(check.current(current)&&same(current,world))return;}
  for(int i=0;i<Count;++i)if(find(c,names[i].c_str())!=objects[i]||!construction_bridge::valid_object(objects[i])){
   failed=true;enabled=false;stateForHud=-1;return;
  }

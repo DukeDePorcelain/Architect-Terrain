@@ -1,6 +1,7 @@
 #pragma once
 #include "overlay_bounds.hpp"
 #include "flight_core.hpp"
+#include "menu.hpp"
 #include <chrono>
 #include <windows.h>
 #include <cwchar>
@@ -13,6 +14,7 @@ struct OverlayFrame {
  wchar_t title[240]{},context[240]{},label[240]{};
  COLORREF brushColor=RGB(100,255,100);
  bool hit=false,flying=false,palette=false,construction=false;
+ int page=0,selected=-1;bool catalog=false;
  int selectedTool=0;double speed=0;flight::PanelPoint pointer{};
  wchar_t flightLine[240]{};
 };
@@ -92,55 +94,42 @@ public:
    int w=int(r.right-r.left),h=int(r.bottom-r.top);
    auto begin=std::chrono::steady_clock::now();
    auto bounds=at::overlay_bounds(w,h,f.hit,f.points,f.visible,f.anchors,f.anchorVisible,f.flightLine[0]?178:98);
+   if(f.palette||(!f.hit&&!f.anchorVisible[0]&&!f.anchorVisible[1]))bounds={0,0,std::min(w,640),std::min(h,f.palette&&!f.catalog?272:64)};
    int bw=bounds.width(),bh=bounds.height();
    if(!resize(bw,bh)){if(report)fprintf(log,"OVERLAY surface=FAIL size=%dx%d error=%lu\n",bw,bh,(unsigned long)GetLastError());hide();return;}
    if(!SetViewportOrgEx(surface,-bounds.left,-bounds.top,nullptr)){hide();return;}
    // 32-bit top-down BGRA DIB, fully transparent except actual drawn pixels.
    const size_t count=size_t(bw)*bh;
    memset(pixels,0,count*sizeof(*pixels));
-   RECT panel{16,16,std::min(w-16,760),f.flightLine[0]?178:98};   // same rect as overlay_bounds
-   HBRUSH bg=CreateSolidBrush(RGB(22,28,25));
-   if(bg){FillRect(surface,&panel,bg);DeleteObject(bg);}
-   SetBkMode(surface,TRANSPARENT);SetTextColor(surface,RGB(165,255,170));
+   RECT panel{16,16,std::min(w-16,616),f.palette&&!f.catalog?std::min(h-4,252):54};
+   const auto fill=[&](RECT r,COLORREF color){auto br=CreateSolidBrush(color);if(br){FillRect(surface,&r,br);DeleteObject(br);}};
+   fill(panel,RGB(23,30,34));
+   SetBkMode(surface,TRANSPARENT);
    HGDIOBJ oldFont=SelectObject(surface,GetStockObject(DEFAULT_GUI_FONT));
-   RECT line1{26,23,panel.right-8,43},line2{26,46,panel.right-8,66},line3{26,69,panel.right-8,91};
    constexpr UINT flags=DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX|DT_VCENTER;
-   DrawTextW(surface,f.title,-1,&line1,flags);
-   SetTextColor(surface,f.brushColor);DrawTextW(surface,f.context,-1,&line2,flags);
-   SetTextColor(surface,RGB(220,230,220));DrawTextW(surface,f.label,-1,&line3,flags);
-   if(f.flightLine[0]){
-    RECT line4{26,91,panel.right-8,112};
-    SetTextColor(surface,RGB(145,210,220));DrawTextW(surface,f.flightLine,-1,&line4,flags);
-    if(!f.construction){
-    static constexpr const wchar_t* names[]={L"1 Raise",L"2 Lower",L"3 Flatten",L"4 Smooth",L"5 Slope",L"6 Reset"};
-    const int left=26,right=panel.right-10,top=116,bottom=168;
-    for(int i=0;i<6;i++){
-      const int col=i%3,row=i/3;
-      RECT tile{left+(right-left)*col/3,top+(bottom-top)*row/2,
-       left+(right-left)*(col+1)/3-3,top+(bottom-top)*(row+1)/2-3};
-      HBRUSH fill=CreateSolidBrush(i==f.selectedTool?RGB(53,91,69):RGB(38,48,44));
-      if(fill){FillRect(surface,&tile,fill);DeleteObject(fill);}
-      SetTextColor(surface,i==f.selectedTool?RGB(210,255,170):RGB(210,222,215));
-      DrawTextW(surface,names[i],-1,&tile,flags|DT_CENTER);
+   RECT bar{27,17,panel.right-8,53};
+   SetTextColor(surface,RGB(235,240,229));DrawTextW(surface,f.title,-1,&bar,flags);
+   if(f.palette&&!f.catalog){
+    const int left=24,right=panel.right-8,top=55,bottom=panel.bottom-7;
+    const int hover=menu::hit(f.pointer.x,f.pointer.y);
+    for(int i=0;i<15;i++){
+     int col=i%3,row=i/3;
+     RECT tile{left+(right-left)*col/3,top+(bottom-top)*row/5,left+(right-left)*(col+1)/3-3,top+(bottom-top)*(row+1)/5-3};
+     const bool on=i==f.page||i==f.selected;
+     fill(tile,i==hover?RGB(76,99,102):on?RGB(35,91,77):RGB(39,49,54));
+     SetTextColor(surface,i==8&&f.page==1?RGB(255,154,136):on?RGB(169,255,209):RGB(235,238,230));
+     DrawTextW(surface,menu::label(f.page,i),-1,&tile,flags|DT_CENTER);
     }
-    if(f.palette){
-      const int x=left+int(f.pointer.x*(right-left-1)),y=top+int(f.pointer.y*(bottom-top-1));
-      HPEN marker=CreatePen(PS_SOLID,2,RGB(255,235,130));
-      if(marker){HGDIOBJ prev=SelectObject(surface,marker);if(prev&&prev!=HGDI_ERROR){
-       MoveToEx(surface,x-5,y,nullptr);LineTo(surface,x+6,y);MoveToEx(surface,x,y-5,nullptr);LineTo(surface,x,y+6);SelectObject(surface,prev);
-      }DeleteObject(marker);}
-    }
+    const int x=left+int(f.pointer.x*(right-left-1)),y=top+int(f.pointer.y*(bottom-top-1));
+    POINT arrow[]={{x,y},{x+2,y+13},{x+5,y+9},{x+12,y+8}};
+    auto brush=SelectObject(surface,GetStockObject(WHITE_BRUSH));Polygon(surface,arrow,4);SelectObject(surface,brush);
    }
-    } // terrain tool tiles
    if(oldFont&&oldFont!=HGDI_ERROR)SelectObject(surface,oldFont);
    unsigned segments=0;
    HPEN pen=CreatePen(PS_SOLID,3,f.brushColor);
    if(pen){
     HGDIOBJ old=SelectObject(surface,pen);
     if(old&&old!=HGDI_ERROR){
-     // A fixed center cross makes compositing distinguishable from ground projection.
-     if(!f.palette){MoveToEx(surface,w/2-9,h/2,nullptr);LineTo(surface,w/2+10,h/2);
-     MoveToEx(surface,w/2,h/2-9,nullptr);LineTo(surface,w/2,h/2+10);}
      if(f.hit)for(unsigned i=0;i<at::RingPoints;i++){unsigned j=(i+1)%at::RingPoints;
       if(!f.visible[i]||!f.visible[j])continue;
       MoveToEx(surface,int(f.points[i].x*(w-1)),int(f.points[i].y*(h-1)),nullptr);
