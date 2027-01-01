@@ -3,6 +3,7 @@ local dir=arg[1] or "construction"
 local entities,store,vars={}, {}, {}
 local nextId,failSpawn,failStore,aimId=0,false,false,nil
 local messages={}
+local failGrassField=nil
 math.atan2=math.atan2 or function(y,x) return math.atan(y,x) end
 ent_terrain=1;ent_static=2
 local function newEntity()
@@ -27,7 +28,11 @@ System={
  RemoveEntity=function(id) entities[id]=nil end,
  SpawnEntity=function(x) if failSpawn then return nil end; local e=newEntity();e.name=x.name;return e end,
  GetCVar=function(k) return vars[k] end,
- SetCVar=function(k,v) vars[k]=tonumber(v) end,
+ SetCVar=function(k,v)
+  if k==failGrassField then return end
+  if k:match("^at18g_") then assert(type(v)=="number","numeric grass write expected") end
+  vars[k]=tonumber(v)
+ end,
 }
 Script={SetTimerForFunction=function() return 1 end,KillTimer=function() end}
 UIAction={RegisterEventSystemListener=function()end}
@@ -80,11 +85,21 @@ for _,k in ipairs(B.catalog) do
  end
 end
 check(footprints>=(arg[2] and 10 or 1))
+local eid,entity=next(first.owned);entities[eid]=nil
+check(#B:maskSnapshot()==1,"committed footprint lost on partial entity stream")
+entities[eid]=entity
 local masks=B:maskSnapshot();check(#masks==1 and masks[1][1]==1 and masks[1][5]==3017 and masks[1][6]==6304)
 check(math.abs(masks[1][2]-111006)<=1 and math.abs(masks[1][3]-120442)<=1)
 -- A native receiver emulator checks actual Lua snapshot fields and ACKs.
 vars.at18g_epoch=11
 local delivered
+local function checkHash(rows)
+ local h=17
+ local function add(v) h=(h*31+v%65521)%65521 end
+ for _,v in ipairs({vars.at18g_epoch,vars.at18g_serial,vars.at18g_revision,vars.at18g_total,vars.at18g_offset}) do add(v) end
+ for _,w in ipairs(rows) do for _,v in ipairs(w) do add(v) end end
+ check(vars.at18g_checksum==h,"checksum mismatch")
+end
 local function pump()
  local stage,rev={},nil
  for n=1,130 do
@@ -95,19 +110,27 @@ local function pump()
    if rev~=vars.at18g_revision then rev=vars.at18g_revision;stage={} end
    check(vars.at18g_offset==#stage)
    local count=math.min(4,vars.at18g_total-#stage)
+   local batch={}
    for i=1,count do
     local row={};for j=1,7 do row[j]=vars["at18g_d"..((i-1)*7+j-1)] end
-    check(#row==7);stage[#stage+1]=row
+    check(#row==7);stage[#stage+1]=row;batch[#batch+1]=row
    end
-   vars.at18g_next=#stage;vars.at18g_result=#stage==vars.at18g_total and 2 or 1;vars.at18g_ack=serial
+   checkHash(batch);vars.at18g_next=#stage;vars.at18g_result=#stage==vars.at18g_total and 2 or 1;vars.at18g_ack=serial
    if vars.at18g_result==2 then delivered=stage end
   end
   if B.grassApplied and not B.grassTransfer and not B.grassDirty then return end
  end
  error("grass transport timeout")
 end
+-- Reproduce failure on a nonempty packet; accepted empty snapshots
+-- are not enough. Keep desired mask when one data CVar refuses a write.
+failGrassField="at18g_d1"
+B:grassPoll()
+check(B.grassDirty and not B.grassApplied and vars.at18g_lua_state==-23)
+failGrassField=nil
 pump();check(#delivered==1)
 local stroke={valid=1,x=115000,y=120000,z=20000,arg=4,grass=1,panel=0,op=18}
+B.grassApplied=false -- previous ACK unavailable; accept durable desired state
 check(B:command(stroke));pump();check(#delivered==2 and delivered[2][1]==2)
 check(B:history(false));pump();check(#delivered==1)
 check(B:history(true));pump();check(#delivered==2)

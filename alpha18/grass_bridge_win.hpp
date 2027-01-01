@@ -2,7 +2,7 @@
 // Separate inbound snapshot lane. Runs even outside freecam. It never writes
 // construction command CVars and never invokes engine functions off main thread.
 namespace grass_bridge {
-enum Field { Epoch, ReqEpoch, Serial, Revision, Offset, Total, Ack, Next, Result, Data, Count=Data+int(grass::BatchSize)*7 };
+enum Field { Epoch, ReqEpoch, Serial, Revision, Offset, Total, Ack, Next, Result, Checksum, LuaState, LuaCount, Data, Count=Data+int(grass::BatchSize)*7 };
 static std::array<std::string,Count> names;
 static std::array<uintptr_t,Count> objects{};
 static bool supported=false,registered=false,failed=false;
@@ -14,9 +14,11 @@ static unsigned resetSeen=0;
 static uint64_t last=0;
 static std::atomic<bool> enabled{false};
 static std::atomic<int> applied{0},stateForHud{0};
+static std::atomic<int> rxSerial{0},rxRevision{0},rxTotal{0},rxResult{0},rxOffset{0},luaState{0},luaCount{0};
+static std::atomic<unsigned> received{0};
 static void init(uintptr_t b){
  base=b;supported=construction_bridge::status().supported&&merged_sync::maskSupported;
- const char* head[]={"epoch","request_epoch","serial","revision","offset","total","ack","next","result"};
+ const char* head[]={"epoch","request_epoch","serial","revision","offset","total","ack","next","result","checksum","lua_state","lua_count"};
  for(int i=0;i<Data;++i)names[i]=std::string("at18g_")+head[i];
  for(int i=Data;i<Count;++i)names[i]="at18g_d"+std::to_string(i-Data);
  enabled=supported;
@@ -26,7 +28,7 @@ static void store(int f,int v){InterlockedExchange(reinterpret_cast<volatile LON
 static bool load(int f,int&v){return get(objects[f]+0x48,v);}
 static void invalidate(){
  world={};receiver.clear();seen=0;applied=0;
- if(epoch>=1000000000)epoch=0;++epoch;stateForHud=0;
+ if(epoch>=grass::WireLimit)epoch=0;++epoch;stateForHud=0;rxSerial=rxRevision=rxTotal=rxResult=rxOffset=0;luaState=luaCount=0;
 }
 static void main_tick(){
  if(!enabled)return;
@@ -43,11 +45,19 @@ static void main_tick(){
   for(int i=0;i<Count;++i){
    uintptr_t v=find(c,names[i].c_str());
    if(v){if(objects[i]!=v){failed=true;enabled=false;stateForHud=-1;return;}}
-   else v=reg(c,names[i].c_str(),0,0,"Architect Alpha18 Rev3 vegetation snapshot",nullptr);
+   else v=reg(c,names[i].c_str(),0,0,"Architect Alpha18 Rev4 vegetation snapshot",nullptr);
    if(!construction_bridge::valid_object(v)||find(c,names[i].c_str())!=v){failed=true;enabled=false;stateForHud=-1;return;}
    objects[i]=v;
   }
   registered=true;store(Epoch,0);store(Ack,0);store(Result,0);store(Next,0);
+ }
+ // Read the script status even while no batch is submitted. This tells a
+ // transport write failure from an empty or rejected native snapshot.
+ for(auto f:{LuaState,LuaCount}){
+  int value=0;
+  if(find(c,names[f].c_str())==objects[f]&&construction_bridge::valid_object(objects[f])&&load(f,value)){
+   if(f==LuaState)luaState=value;else luaCount=value;
+  }
  }
  // Idle lane only needs epoch and serial. Verify all fields before receiving any batch.
  int probe=0;
@@ -68,24 +78,27 @@ static void main_tick(){
   invalidate();world=live;resetSeen=reset;store(Ack,0);store(Next,0);store(Result,0);
  }
  store(Epoch,epoch);
- int req=0,serial=0,rev=0,offset=0,total=0;
- if(!load(ReqEpoch,req)||req!=epoch||!load(Serial,serial)||serial<=0||serial>1000000000||serial<=seen)return;
- if(!load(Revision,rev)||!load(Offset,offset)||!load(Total,total))return;
+ int req=0,serial=0,rev=0,offset=0,total=0,hash=0;
+ if(!load(ReqEpoch,req)||req!=epoch||!load(Serial,serial)||serial<=0||serial>grass::WireLimit||serial<=seen)return;
+ if(!load(Revision,rev)||!load(Offset,offset)||!load(Total,total)||!load(Checksum,hash))return;
  int result=-1;
  if(total>=0&&total<=int(grass::MaxMasks)&&offset>=0&&offset<=total){
   std::vector<grass::Wire> batch(static_cast<size_t>(std::min<int>(int(grass::BatchSize),total-offset)));
   bool valid=true;
   for(size_t i=0;i<batch.size();++i)for(int j=0;j<7;++j)valid=load(Data+int(i)*7+j,batch[i][j])&&valid;
   int req2=0,serial2=0;
-  if(valid&&load(ReqEpoch,req2)&&req2==req&&load(Serial,serial2)&&serial2==serial&&receiver.batch(rev,total,offset,batch)){
+  if(!valid||!load(ReqEpoch,req2)||req2!=req||!load(Serial,serial2)||serial2!=serial)return;
+  if(hash!=grass::checksum(req,serial,rev,total,offset,batch))result=-2;
+  else if(receiver.batch(rev,total,offset,batch)){
    result=1;
    if(receiver.done()){
     if(merged_sync::set_masks(live,receiver.rows())){result=2;applied=int(receiver.rows().size());stateForHud=1;resetSeen=merged_sync::worldSerial.load();}
-    else result=-1;
+    else result=-3;
    }
   }
  }
  if(result<0){receiver.clear();++merged_sync::maskRefused;stateForHud=-1;}
- seen=serial;store(Next,receiver.offset());store(Result,result);store(Ack,serial);
+ seen=serial;rxSerial=serial;rxRevision=rev;rxTotal=total;rxOffset=offset;rxResult=result;++received;
+ store(Next,receiver.offset());store(Result,result);store(Ack,serial);
 }
 }

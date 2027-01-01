@@ -103,5 +103,18 @@ int main(){
  CHECK(merged_sync::set_masks(liveLayout,{}));data.put(0,p);data.put(16,off);other.put(0,p);other.put(16,p);
  merged_sync::after_parse(node.ptr());Packed restored{};std::memcpy(&restored,data.b,16);
  CHECK(restored.z==lifted.z&&data.b[12]==64&&data.b[14]==64);
- std::puts("PASS: production pre-publication parser, exact two scale bytes, ground filter, tree rejection, snapshot deletion restoration, overlapping manual/house masks, vtable refusal");
+ // Cross a real 16m vertical boundary. No wrap, no modification of the
+ // neighboring tree; fresh reload at original terrain restores grass.
+ journal->baseline.fill(300u<<20);journal->expected.fill(360u<<20);
+ std::memcpy(samples.b,journal->expected.data(),sizeof flat);
+ Packed top=p;top.z=uint16_t(std::lround(15*Units));
+ data.put(0,top);data.put(16,off);other.put(0,top);other.put(16,top);
+ const auto oldCross=merged_sync::crossHidden.load();
+ merged_sync::after_parse(node.ptr());
+ CHECK(data.b[12]==0&&data.b[14]==0&&other.b[12]==64&&merged_sync::crossHidden>oldCross);
+ Packed crossed{};std::memcpy(&crossed,data.b,16);CHECK(crossed.z==top.z);
+ journal->expected=journal->baseline;std::memcpy(samples.b,journal->expected.data(),sizeof flat);
+ data.put(0,top);data.put(16,top);other.put(0,top);other.put(16,top);
+ merged_sync::after_parse(node.ptr());CHECK(data.b[12]==64&&data.b[14]==64);
+ std::puts("PASS: production pre-publication parser, exact two scale bytes, ground filter, tree rejection, snapshot deletion restoration, overlapping manual/house masks, vtable refusal, crossCell hide/restore");
 }

@@ -194,7 +194,28 @@ local function copylist(rows)
  local out={};for _,w in ipairs(rows) do out[#out+1]=w end;return out
 end
 local function gc(k) local ok,v=pcall(System.GetCVar,"at18g_"..k);return ok and tonumber(v) or nil end
-local function gs(k,v) local ok=pcall(System.SetCVar,"at18g_"..k,tostring(v));return ok and gc(k)==v end
+-- WHGame System.SetCVar has a numeric (float->integer) branch and a
+-- string branch. Use the numeric branch for the exact bounded wire values.
+local WIRE_LIMIT=16000000
+local function gs(k,v)
+ if not int(v) or math.abs(v)>WIRE_LIMIT then return false end
+ if gc(k)==v then return true end
+ local ok=pcall(System.SetCVar,"at18g_"..k,v)
+ if ok and gc(k)==v then return true end
+ -- Compatibility fallback for script bindings that only accept strings.
+ ok=pcall(System.SetCVar,"at18g_"..k,string.format("%d",v))
+ return ok and gc(k)==v
+end
+local function checksum(epoch,serial,rev,total,offset,rows)
+ local h=17
+ local function append(v) h=(h*31+v%65521)%65521 end
+ for _,v in ipairs({epoch,serial,rev,total,offset}) do append(v) end
+ for _,w in ipairs(rows) do for _,v in ipairs(w) do append(v) end end
+ return h
+end
+function B:grassStatus(state,count)
+ gs("lua_state",state);if count then gs("lua_count",count) end
+end
 function B:grassLoad()
  self.grassTag=self.tag.."_grass_v1";self.grassRows={};self.grassLocked=false
  local ok,s=getstore(self.grassTag);local rows=ok and grassdecode(s)
@@ -216,7 +237,13 @@ function B:grassSave(rows)
  self.grassDisk=new;self.grassRows=rows;self.grassDirty=true;return true
 end
 function B:grassStroke(w,restore)
- if not self.loaded or self.locked or self.grassLocked or not self.grassApplied or w.valid~=1 then log("Grass synchronization not ready");return false end
+ if not self.loaded or self.locked or self.grassLocked or w.valid~=1 then
+  self:grassStatus(-10);log("GRASS brush refused: profile, scene or target invalid");return false
+ end
+ local epoch=gc("epoch")
+ if not int(epoch) or epoch<=0 then self:grassStatus(-11);log("GRASS brush refused: native lane unavailable");return false end
+ -- Saving a desired mask is independent of an earlier transfer. Keep the
+ -- desired state durable and let the bounded sender deliver the newest state.
  local r=w.arg
  if not int(r) or r<1 or r>16 then return false end
  local v={restore and 3 or 2,w.x,w.y,w.z,r*1000,r*1000,0}
@@ -240,7 +267,7 @@ function B:grassStroke(w,restore)
  else after[#after+1]=v end
  if #after>MAX_GRASS then log("Grass brush capacity; restore areas to free slots");return false end
  if grassencode(before)==grassencode(after) then return true end
- if not self:grassSave(after) then log("Grass save refused");return false end
+ if not self:grassSave(after) then self:grassStatus(-12);log("Grass save refused");return false end
  self.undo[#self.undo+1]={grassBefore=before,grassAfter=after}
  if #self.undo>MAX_HISTORY then table.remove(self.undo,1) end
  self.redo={};log("GRASS brush saved rows="..#after);return true
@@ -293,9 +320,13 @@ end
 function B:maskSnapshot()
  local out={}
  if self.loaded and A:level()==self.map then
-  for _,r in ipairs(self.rows) do if self:live(r) then
-   local ok,w=pcall(footprint,r);if ok and w then out[#out+1]=w end
-  end end
+  for _,r in ipairs(self.rows) do
+   -- rows contains only committed/restored records. Streaming one door or
+   -- collision proxy out of range must not remove the house's mask.
+   local ok,w=pcall(footprint,r)
+   if ok and w then out[#out+1]=w
+   elseif not ok then log("GRASS footprint error uid="..tostring(r.uid).." "..tostring(w)) end
+  end
   -- Stable order independent of undo/move insertion order.
   table.sort(out,function(a,b) return table.concat(a,",")<table.concat(b,",") end)
   for _,w in ipairs(self.grassRows or {}) do out[#out+1]=w end
@@ -306,39 +337,55 @@ function B:grassPoll()
  local epoch=gc("epoch")
  if not int(epoch) or epoch<=0 then self.grassEpoch=nil;self.grassApplied=false;return end
  if self.grassEpoch~=epoch then
-  self.grassEpoch=epoch;self.grassDirty=true;self.grassBackoff=0;self.grassTransfer=nil;self.grassApplied=false;self.grassSerial=math.max(self.grassSerial or 0,gc("ack") or 0);self.grassRevision=math.max(self.grassRevision or 0,gc("revision") or 0)
+  self.grassEpoch=epoch;self.grassDirty=true;self.grassBackoff=0;self.grassTransfer=nil;self.grassApplied=false
+  self.grassSerial=math.max(0,gc("ack") or 0,gc("serial") or 0)
+  self.grassRevision=math.max(0,gc("revision") or 0)
  end
  if (self.grassBackoff or 0)>0 then self.grassBackoff=self.grassBackoff-1;return end
- -- A new committed scene supersedes unfinished stage (not active native masks).
+ -- Do not publish a transient empty scene while save data is loading.
+ if not self.loaded or A:level()~=self.map then return end
  if self.grassDirty then
-  self.grassDirty=false;self.grassRevision=(self.grassRevision or 0)+1
+  self.grassDirty=false;self.grassApplied=false;self.grassRevision=(self.grassRevision or 0)+1
   self.grassTransfer={rows=self:maskSnapshot(),rev=self.grassRevision,offset=0}
+  self:grassStatus(1,#self.grassTransfer.rows)
   log("GRASS snapshot revision="..self.grassRevision.." masks="..#self.grassTransfer.rows)
  end
  local t=self.grassTransfer;if not t then return end
+ local function retry(state,reason)
+  self.grassApplied=false;self.grassTransfer=nil;self.grassDirty=true;self.grassBackoff=8
+  self:grassStatus(state,#t.rows);log("GRASS snapshot retry: "..reason)
+ end
  if t.wait then
-  if gc("ack")~=t.wait then
+  local ack=gc("ack")
+  if ack~=t.wait then
    t.age=(t.age or 0)+1
-   if t.age>40 then self.grassDirty=true;self.grassApplied=false;self.grassBackoff=10;self.grassTransfer=nil;log("GRASS snapshot ACK timeout") end
+   if t.age>40 then retry(-21,"ACK timeout serial="..t.wait.." actual="..tostring(ack)) end
    return
   end
   local result,nextOffset=gc("result"),gc("next")
-  if result==2 and nextOffset==#t.rows then self.grassTransfer=nil;self.grassApplied=true;log("GRASS native snapshot accepted masks="..#t.rows);return end
+  if result==2 and nextOffset==#t.rows then
+   self.grassTransfer=nil;self.grassApplied=true;self:grassStatus(2,#t.rows)
+   log("GRASS native snapshot accepted masks="..#t.rows);return
+  end
   if result~=1 or nextOffset~=t.offset+math.min(4,#t.rows-t.offset) then
-   self.grassApplied=false;self.grassTransfer=nil;self.grassDirty=true;self.grassBackoff=10;log("GRASS native snapshot refused");return
+   retry(-22,"native result="..tostring(result).." offset="..tostring(nextOffset));return
   end
   t.offset=nextOffset;t.wait=nil
  end
- local serial=(self.grassSerial or 0)+1;self.grassSerial=serial
- local ok=gs("request_epoch",0)
- ok=gs("revision",t.rev) and ok;ok=gs("offset",t.offset) and ok;ok=gs("total",#t.rows) and ok
- for i=1,math.min(4,#t.rows-t.offset) do
-  for j=1,7 do ok=gs("d"..((i-1)*7+j-1),t.rows[t.offset+i][j]) and ok end
- end
- if ok and gs("request_epoch",epoch) and gs("serial",serial) then t.wait=serial;t.age=0
+ local serial=math.max(self.grassSerial or 0,gc("ack") or 0,gc("serial") or 0)+1
+ if serial>WIRE_LIMIT or t.rev>WIRE_LIMIT then retry(-24,"wire counter exhausted");return end
+ self.grassSerial=serial
+ local batch={}
+ for i=1,math.min(4,#t.rows-t.offset) do batch[i]=t.rows[t.offset+i] end
+ local failed=nil
+ local function write(k,v) if not failed and not gs(k,v) then failed=k end end
+ write("request_epoch",0);write("revision",t.rev);write("offset",t.offset);write("total",#t.rows)
+ for i,w in ipairs(batch) do for j,v in ipairs(w) do write("d"..((i-1)*7+j-1),v) end end
+ write("checksum",checksum(epoch,serial,t.rev,#t.rows,t.offset,batch))
+ write("request_epoch",epoch);write("serial",serial)
+ if not failed then t.wait=serial;t.age=0
  else
-  gs("request_epoch",0);self.grassDirty=true;self.grassApplied=false;self.grassBackoff=10;self.grassTransfer=nil
-  log("GRASS snapshot write refused")
+  gs("request_epoch",0);retry(-23,"CVar "..failed.." write refused")
  end
 end
 
@@ -594,7 +641,11 @@ function B:poll()
  -- Old Architect restore is preserved, new scene is separate. Retry only
  -- until old map is ready; malformed/failed scene locks until reload.
  self:load()
- self:grassPoll()
+ local grassOk,grassError=pcall(self.grassPoll,self)
+ if not grassOk then
+  self.grassApplied=false;self.grassDirty=true;self.grassTransfer=nil;self.grassBackoff=8
+  self:grassStatus(-25);log("GRASS exception: "..tostring(grassError))
+ end
  if self.loaded and A:level()~=self.map then self.locked=true;self:stop();return end
  local w=wire()
  if not w or w.active~=1 or self.locked then self:stop();return end

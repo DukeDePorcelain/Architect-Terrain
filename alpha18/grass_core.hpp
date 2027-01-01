@@ -14,6 +14,16 @@ namespace grass {
 enum Kind { Building=1, Hide=2, Restore=3 };
 using Wire=std::array<int,7>; // kind,x,y,z,halfX,halfY,yaw
 constexpr size_t MaxMasks=406, BatchSize=4;
+// Script GetCVar uses an IEEE float even for integer CVars. Keep all counters
+// within its exact integer range. The checksum detects partially written batches.
+constexpr int WireLimit=16000000, CheckMod=65521;
+inline int checksum(int epoch,int serial,int rev,int total,int offset,const std::vector<Wire>&rows){
+ int h=17;
+ auto append=[&](int v){int rem=v%CheckMod;if(rem<0)rem+=CheckMod;h=(h*31+rem)%CheckMod;};
+ for(int v:{epoch,serial,rev,total,offset})append(v);
+ for(const auto&w:rows)for(int v:w)append(v);
+ return h;
+}
 inline bool valid(const Wire&w){
  if(w[0]<Building||w[0]>Restore||w[1]<0||w[1]>=4096000||w[2]<0||w[2]>=4096000||w[3]<-500000||w[3]>2000000||
     w[4]<250||w[4]>32000||w[5]<250||w[5]>32000||w[6]<-7000||w[6]>7000)return false;
@@ -70,7 +80,7 @@ public:
  int rev()const{return rev_;}
  int offset()const{return int(stage_.size());}
  bool batch(int revision,int total,int offset,const std::vector<Wire>& rows){
-  if(revision<=0||revision>1000000000||total<0||total>int(MaxMasks)||offset<0||
+  if(revision<=0||revision>WireLimit||total<0||total>int(MaxMasks)||offset<0||
      rows.size()>BatchSize||offset>total||rows.size()!=std::min(BatchSize,size_t(total-offset)))return false;
   for(auto&w:rows)if(!valid(w))return false;
   if(revision!=rev_){if(revision<rev_||offset!=0)return false;clear();rev_=revision;total_=total;}

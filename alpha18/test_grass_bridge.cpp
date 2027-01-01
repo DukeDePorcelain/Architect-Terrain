@@ -58,7 +58,7 @@ static void submit(int epoch,int rev,int count,int offset,const std::vector<gras
  using namespace grass_bridge;
  gv(ReqEpoch)=epoch;gv(Revision)=rev;gv(Total)=count;gv(Offset)=offset;
  for(size_t i=0;i<rows.size();i++)for(int j=0;j<7;j++)gv(Data+int(i)*7+j)=rows[i][j];
- gv(Serial)=++serial;gtick(t);
+ gv(Serial)=++serial;gv(Checksum)=grass::checksum(epoch,serial,rev,count,offset,rows);gtick(t);
 }
 int main(){
  words[0x1020]=0x2000;words[0x20a8]=0x3000;words[0x3000]=b+0x3dce830;
@@ -77,8 +77,14 @@ int main(){
  layout.terrain=2;gtick(280);int e2=gv(Epoch);CHECK(e2!=e);
  submit(e,4,1,0,{w},310);CHECK(merged_sync::commits==2);
  submit(e2,1,1,0,{w},340);CHECK(gv(Result)==2&&merged_sync::commits==3);
- ++merged_sync::worldSerial;gtick(370);CHECK(gv(Epoch)!=e2);
- layout.terrain=0;gtick(400);CHECK(gv(Epoch)==0);
- variables.at(names[Data])->vt=123;gtick(430);CHECK(!wanted());
- std::puts("PASS: actual independent CVar snapshot bridge, batch ACK, atomic commit, duplicate, invalid batch, world/reset epoch, stale epoch, object identity");
+ // Exact coordinates observed in Rev3, negative yaw and full checksum.
+ grass::Wire observed{1,2188039,2095931,110798,3017,6304,-1571};
+ submit(e2,2,1,0,{observed},370);CHECK(gv(Result)==2&&merged_sync::active[0]==observed);
+ gv(Revision)=3;gv(Serial)=++serial;gv(Data+1)=observed[1]+1; // stale hash
+ gtick(400);CHECK(gv(Result)==-2&&merged_sync::active[0]==observed);
+ submit(e2,4,1,0,{observed},430);CHECK(gv(Result)==2&&rxResult==2&&rxTotal==1);
+ ++merged_sync::worldSerial;gtick(460);CHECK(gv(Epoch)!=e2);
+ layout.terrain=0;gtick(490);CHECK(gv(Epoch)==0);
+ variables.at(names[Data])->vt=123;gtick(520);CHECK(!wanted());
+ std::puts("PASS: actual independent CVar snapshot bridge, batch ACK, atomic commit, duplicate, invalid batch, world/reset epoch, stale epoch, object identity, checksum mismatch/retry");
 }

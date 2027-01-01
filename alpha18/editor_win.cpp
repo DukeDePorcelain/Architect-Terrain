@@ -255,9 +255,9 @@ static DWORD WINAPI run(void*){
  merged_sync::allowAcceleration=GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES;
  if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha16.no_wait"))return 0;
  if(GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES)merged_sync::allowAcceleration=false;
- if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha18Rev3.log"))return 0;
+ if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha18Rev4.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain Alpha18 Rev3 | construction and flight editor | Alpha16 persistent terrain profiles\n");fflush(f);
+ fprintf(f,"Architect Terrain Alpha18 Rev4 | construction and flight editor | Alpha16 persistent terrain profiles\n");fflush(f);
  Runtime rt{};
  for(int i=0;i<120&&!rt.base;++i){rt.base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!rt.base)Sleep(1000);}
  if(!rt.base||!verify_build(f,rt.base)){fprintf(f,"STOP unsupported game\n");fclose(f);return 0;}
@@ -276,7 +276,7 @@ static DWORD WINAPI run(void*){
  grass_bridge::init(rt.base);
  fprintf(f,"GRASS bridge=%s\n",grass_bridge::wanted()?"PASS":"disabled");
  fprintf(f,"CONSTRUCTION console anchors=%s\n",construction_bridge::status().supported?"PASS":"FAIL");
- fprintf(f,"READY Rev3 Ctrl+Shift+F9 menu and flight, Tab panel, Esc exit\n");fflush(f);
+ fprintf(f,"READY Rev4 Ctrl+Shift+F9 menu and flight, Tab panel, Esc exit\n");fflush(f);
 
  brush::Editor editor;brush::Controls controls;Layout prior{};bool had=false,enabled=false;
  persistence::Scheduler scheduler;bool dirty=false,profileFault=false,paused=false;
@@ -309,7 +309,7 @@ static DWORD WINAPI run(void*){
   buildEvent=ack.event;
   fprintf(f,"CONSTRUCTION ack session=%d seq=%d op=%d result=%d%s\n",ack.packet.session,ack.packet.seq,ack.packet.op,ack.result,ack.result==-2?" timeout":ack.result==-3?" canceled-unconfirmed":"");
  };
- int grassStatusWas=-2,grassAppliedWas=-1;
+ int grassStatusWas=-2,grassAppliedWas=-1,grassLuaWas=-100,grassDesiredWas=-1;unsigned grassReceivedWas=0;
  for(;;){
   if((uintptr_t)GetModuleHandleW(L"WHGame.dll")!=rt.base){fprintf(f,"STOP WHGame changed\n");break;}
   overlay.pump();RECT rect{};HWND window=nullptr;const bool focused=overlay.target(rect,window);
@@ -666,7 +666,8 @@ static DWORD WINAPI run(void*){
   else if(building&&statusNow.busy)toolName=L"Ожидание…";
   else if(profileFault||dirty)toolName=L"Профиль не сохранён";
   else if(building&&statusNow.result<0&&!pickAction)toolName=L"Команда отклонена";
-  else if(grassTool&&grass_bridge::stateForHud.load()<0)toolName=L"Трава недоступна";
+  else if(grassTool&&grass_bridge::luaState.load()==1)toolName=L"Трава обновляется";
+  else if(grassTool&&(grass_bridge::stateForHud.load()<0||grass_bridge::luaState.load()<0))toolName=L"Трава: повтор синхронизации";
   if(frame.palette){frame.hit=false;frame.anchorVisible[0]=frame.anchorVisible[1]=false;}
   if(frame.page==1)swprintf_s(frame.title,240,L"ARCHITECT    •    %ls     |     Tab  Меню     Esc  Выход",toolName);
   else swprintf_s(frame.title,240,L"ARCHITECT    •    %ls    •    %d м     |     Tab  Меню     Esc  Выход",toolName,radius);
@@ -677,6 +678,14 @@ static DWORD WINAPI run(void*){
   int gstate=grass_bridge::stateForHud.load(),gcount=grass_bridge::applied.load();
   if(gstate!=grassStatusWas||gcount!=grassAppliedWas){grassStatusWas=gstate;grassAppliedWas=gcount;
    fprintf(f,"GRASS bridge state=%d activeMasks=%d (1=accepted,0=waiting,-1=refused)\n",gstate,gcount);
+  }
+  const int lua=grass_bridge::luaState.load(),desired=grass_bridge::luaCount.load();
+  const unsigned receipts=grass_bridge::received.load();
+  if(lua!=grassLuaWas||desired!=grassDesiredWas||receipts!=grassReceivedWas){
+   fprintf(f,"GRASS wire lua=%d desired=%d serial=%d revision=%d total=%d offset=%d native=%d receipts=%u pendingCells=%u\n",
+    lua,desired,grass_bridge::rxSerial.load(),grass_bridge::rxRevision.load(),grass_bridge::rxTotal.load(),
+    grass_bridge::rxOffset.load(),grass_bridge::rxResult.load(),receipts,merged_sync::pendingCells.load());
+   grassLuaWas=lua;grassDesiredWas=desired;grassReceivedWas=receipts;
   }
   merged_sync::report(f);fflush(f);Sleep(enabled?40:120);
  }

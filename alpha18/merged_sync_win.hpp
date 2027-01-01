@@ -22,7 +22,7 @@ static grass::Cells exclusions;
 static std::set<int> maskTouched;
 static std::atomic<bool> maskSupported{false};
 static std::atomic<unsigned> worldSerial{0};
-static std::atomic<unsigned> maskCommits{0},maskChanged{0},maskHidden{0},maskGroups{0},maskUnknown{0},maskRefused{0};
+static std::atomic<unsigned> maskCommits{0},maskChanged{0},maskHidden{0},maskGroups{0},maskUnknown{0},maskRefused{0},crossHidden{0},maskGroundRejected{0};
 static int scanCursor=-1;
 static std::set<std::string> sampledNames;
 static std::vector<std::string> newNames;
@@ -221,7 +221,16 @@ static void publish(const brush::Editor&ed,const brush::Result&r,const Layout&l)
  for(int x=std::max(0,int(std::floor((r.min[0]-1)/16)));x<=std::min(255,int(std::floor((r.max[0]+1)/16)));++x)
  for(int y=std::max(0,int(std::floor((r.min[1]-1)/16)));y<=std::min(255,int(std::floor((r.max[1]+1)/16)));++y){
   const int k=x*Cells+y;if(!sectors.count(sector(k)))continue;
-  queue.publish(k,rev,now,r.min[2],r.max[2]);
+  const auto&ss=*sectors.at(sector(k));
+  float low=r.min[2],high=r.max[2];
+  const int lx=(x%4)*16,ly=(y%4)*16;
+  for(int i=lx;i<=lx+16;++i)for(int j=ly;j<=ly+16;++j){
+   const auto at=i*65+j;
+   const float original=ss.base+float(ss.baseline[at]>>20)*ss.step;
+   const float changed=ss.base+float(ss.expected[at]>>20)*ss.step;
+   low=std::min(low,std::min(original,changed));high=std::max(high,std::max(original,changed));
+  }
+  queue.publish(k,rev,now,low,high);
  }
  tickets.prune(queue);
  journalActive=true;sync_pending();++counts.published;
@@ -248,7 +257,7 @@ static void after_parse(uintptr_t p,const Box*before=nullptr,uintptr_t groupBefo
  const auto&s=terrainEdited?*sec->second:*scratch;
  if(terrainEdited?!live_sector(rt,world,sector(key),s):(!masks.empty()&&!mask_surface(rt,world,sector(key),*scratch))){++counts.stale;return;}
  // All groups preflighted before editing, with owned freshly decoded buffers.
- struct Batch {uintptr_t group,addr;std::vector<Packed> data;std::vector<std::pair<size_t,uint16_t>> edits;std::vector<size_t> hide;};
+ struct Batch {uintptr_t group,addr;std::vector<Packed> data;std::vector<std::pair<size_t,uint16_t>> edits;std::vector<size_t> hide;unsigned overflowHidden=0;};
  std::vector<Batch> batches;
  size_t total=0;unsigned ground=0,cross=0;
  for(uint32_t i=0;i<n;i++){
@@ -264,21 +273,39 @@ static void after_parse(uintptr_t p,const Box*before=nullptr,uintptr_t groupBefo
   }
   Batch batch{groups+i*0x80,g.data,std::vector<Packed>(g.count),{}, {}};
   if(!read(g.data,batch.data.data(),g.count*16)){++counts.badBuffer;return;}
-  const bool maskGroup=!masks.empty()&&maskSupported&&eligible_group(batch.group);
-  if(!masks.empty()){if(maskGroup)++maskGroups;else ++maskUnknown;}
+  // Do not inspect assets on ordinary Z updates. Only resolve a path when
+  // a mask or unrepresentable cross-cell displacement actually needs it.
+  int eligibility=-1;
+  const auto qualified=[&](){if(eligibility<0)eligibility=maskSupported&&eligible_group(batch.group)?1:0;return eligibility==1;};
+  if(!masks.empty()){if(qualified())++maskGroups;else ++maskUnknown;}
   for(size_t j=0;j<batch.data.size();j++){
    const auto&v=batch.data[j];
    uint16_t z=v.z;auto mode=terrainEdited?shift(v,b,s,key,z):Shift::Unchanged;
-   if(maskGroup){
+   bool suppress=false;
+   if(!masks.empty()&&qualified()){
     const int sk=sector(key);const double x=b.lo[0]+v.x/Units,y=b.lo[1]+v.y/Units,originalZ=b.lo[2]+v.z/Units;
     const double root=sample(s.baseline,s.base,s.step,x-(sk/64)*64,y-(sk%64)*64);
-    const double dz=sample(s.expected,s.base,s.step,x-(sk/64)*64,y-(sk%64)*64)-root;
-    if(std::isfinite(root)&&std::abs(originalZ-root)<=1.25&&grass::hidden(masks,x,y,originalZ+dz))
-     batch.hide.push_back(j);
+    const double current=sample(s.expected,s.base,s.step,x-(sk/64)*64,y-(sk%64)*64);
+    if(std::isfinite(root)&&std::isfinite(current)){
+     const bool originalGround=std::abs(originalZ-root)<=1.25;
+     const bool currentGround=std::abs(originalZ-current)<=1.25;
+     if(originalGround||currentGround){
+      const double adjusted=originalGround?originalZ+current-root:originalZ;
+      // Preserve coverage of a committed house during terrain painting.
+      suppress=grass::hidden(masks,x,y,adjusted)||grass::hidden(masks,x,y,originalZ);
+     }else ++maskGroundRejected;
+    }
    }
    if(mode==Shift::Moved)batch.edits.emplace_back(j,z);
-   else if(mode==Shift::OutsideCell)++cross;
-   else if(mode==Shift::NotGround)++ground;
+   else if(mode==Shift::OutsideCell){
+    ++cross;
+    // The packed Z cannot encode a plant in the adjacent vertical cell.
+    // Avoid wrap/clamp and avoid stale floating/embedded grass. Hide only
+    // qualified nonphysical grass; the next original reload restores it
+    // when an Undo or new terrain height fits the cell again.
+    if(qualified()){suppress=true;++batch.overflowHidden;}
+   }else if(mode==Shift::NotGround)++ground;
+   if(suppress)batch.hide.push_back(j);
   }
   batches.push_back(std::move(batch));
  }
@@ -305,12 +332,13 @@ static void after_parse(uintptr_t p,const Box*before=nullptr,uintptr_t groupBefo
   auto* dst=reinterpret_cast<uint16_t*>(batch.addr+index*16+4);
   *dst=z;++moved;
  }
- unsigned hidden=0;
+ unsigned hidden=0,overflow=0;
+ for(const auto&batch:batches)overflow+=batch.overflowHidden;
  for(const auto&batch:batches)for(auto index:batch.hide){
   auto* dst=reinterpret_cast<unsigned char*>(batch.addr+index*16);
   dst[12]=0;dst[14]=0;++hidden;
  }
- maskHidden+=hidden;
+ maskHidden+=hidden;crossHidden+=overflow;
  counts.shifted+=moved;counts.offGround+=ground;counts.crossCell+=cross;
  const auto ended=GetTickCount64();
  max_counter(counts.unloadToParseMaxMs,tickets.parse_success(id,rev,ended));
@@ -550,8 +578,8 @@ static void report(FILE*f){
   if(l){for(const auto&name:newNames)fprintf(f,"GRASS asset %s\n",name.c_str());newNames.clear();}
  }
  const auto mc=maskCommits.exchange(0),md=maskChanged.exchange(0),mh=maskHidden.exchange(0),
- mg=maskGroups.exchange(0),mu=maskUnknown.exchange(0),mr=maskRefused.exchange(0);
- if(mc||md||mh||mg||mu||mr)fprintf(f,"GRASS snapshots=%u changedCells=%u hidden=%u eligibleGroups=%u otherGroups=%u refused=%u\n",mc,md,mh,mg,mu,mr);
+ mg=maskGroups.exchange(0),mu=maskUnknown.exchange(0),mr=maskRefused.exchange(0),co=crossHidden.exchange(0),gr=maskGroundRejected.exchange(0);
+ if(mc||md||mh||mg||mu||mr||co||gr)fprintf(f,"GRASS snapshots=%u changedCells=%u hidden=%u eligibleGroups=%u otherGroups=%u refused=%u crossHidden=%u groundRejected=%u\n",mc,md,mh,mg,mu,mr,co,gr);
  if(published||candidates||unloaded||callbacks||shifted||refused||stale||bad||expired||resets||complete||deferred||inactive||streaming||manager)
   fprintf(f,"MERGED published=%u candidates=%u unloaded=%u busy=%u refused=%u callbacks=%u shifted=%u offGround=%u crossCell=%u stale=%u badBuffer=%u expired=%u reset=%u pending=%u complete=%u deferred=%u inactive=%u streaming=%u job270=%u jobOther=%u groupBusy=%u identity=%u managerBusy=%u nativeBusy=%u retried=%u exhausted=%u waits=%u slowWait=%u waitMaxMs=%u publishToParseMaxMs=%u unloadToParseMaxMs=%u\n",
    published,candidates,unloaded,busy,refused,callbacks,shifted,off,cross,stale,bad,expired,resets,pendingCells.load(),complete,deferred,inactive,streaming,j270,other,group,identity,manager,native,retried,exhausted,waits,slow,waitMax,pubMax,loadMax);

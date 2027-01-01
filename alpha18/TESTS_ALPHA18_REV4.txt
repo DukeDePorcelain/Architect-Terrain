@@ -1,0 +1,33 @@
+Architect Alpha18 Rev4 local test evidence
+Base: exact Rev3 distribution, SHA256 recorded in BASELINE_ALPHA18_REV3_SHA256.txt.
+Game input: exact WHGame.dll SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2.
+Rev3 game log: 72 construction ACKs, 64 successful, 8 refused; 7/8 op18 refused.
+Native vegetation bridge accepted 0 masks, no nonempty commit reported; this
+does not identify the precise first failed Lua write or native failure.
+Terrain workload: 3533 packed Z shifts, 288 crossCell; 47 stream callbacks
+and unloads. Alpha17 height and proc_sync mechanisms retained.
+Lua native disassembly: GetCVar 0x41c5e8 numeric branch calls ICVar vslot 4,
+integer->float 0xb97dc0; SetCVar 0x39aa8ec number branch vslot8 -> 0x2481d84
+(float->int), string branch vslot9 -> 0xb97438. Exact integers in wire range.
+No new native calls added. Exact failure source cannot be proved from Rev3.
+
+PASS: 12 g++ C++17 -O2 portable executables (actual production logic with fixtures):
+test_brush, test_merged, test_refresh_queue, test_tools, test_profile,
+test_flight, test_flight_bridge, test_construction, test_construction_bridge,
+test_grass, test_grass_stream, test_grass_bridge.
+New coverage: checksum mismatch retains previous masks, retry new revision,
+large realistic coordinate and negative yaw, old epoch / forged serial refusal,
+crossCell qualified-only hiding without Z wrap and restoration after undo,
+native terrain Z and scale correction coexist.
+PASS: texlua actual shipped Architect 1.4 backend + real Alpha18 extension.
+PASS: texlua user Architect 1.5 v4 Door backend + same extension.
+New coverage: forced data CVar write failure then retry, desired stroke saved
+without prior ACK, temporarily missing building entity retains mask,
+native wire checksum, restore after move/delete/Undo/Redo/reload, delayed
+door retirement, failed persistence preserves previous scene.
+PASS: verify_alpha17.py, verify_alpha18.py, verify_alpha18_rev2.py,
+verify_alpha18_rev4.py on WHGame.dll; original anchors, asset/physics/stream slots
+and 6 new numeric/string transport byte anchors, 3 integer CVar slots.
+NOT RUN: Windows build, fake WHGame Windows host, PowerShell PAK test, and
+actual game. Those remain Actions/user acceptance. No claim of FPS or ingame
+vegetation success.

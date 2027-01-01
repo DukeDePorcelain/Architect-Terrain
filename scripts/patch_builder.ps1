@@ -53,7 +53,7 @@ function New-ArchitectBuilderStage {
    try {
      $entry=$verify.GetEntry('Scripts/mods/architect.lua');$reader=[IO.StreamReader]::new($entry.Open())
      try {$s=$reader.ReadToEnd()}finally{$reader.Dispose()}
-     if ([regex]::Matches($s,[regex]::Escape($marker)).Count -ne 1 -or !$s.Contains('function B:grassPoll()') -or !$s.Contains('function B:drain()')) {throw 'Stage patch marker validation failed.'}
+     if ([regex]::Matches($s,[regex]::Escape($marker)).Count -ne 1 -or !$s.Contains('function B:grassPoll()') -or !$s.Contains('local function checksum(epoch,serial,rev,total,offset,rows)') -or !$s.Contains('function B:drain()')) {throw 'Stage patch marker validation failed.'}
      if (!$verify.GetEntry('Scripts/Entities/ArchitectDraw.lua') -or !$verify.GetEntry('Entities/ArchitectDraw.ent')) {throw 'Builder HUD files missing.'}
    }finally{$verify.Dispose()}
    return [pscustomobject]@{Stage=$stage;Destination=$dest;Original=[bool]$original;Mod=$mod;Hash=(Get-FileHash -LiteralPath $stage).Hash}
