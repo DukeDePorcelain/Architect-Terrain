@@ -1,4 +1,5 @@
 #include "flight_core.hpp"
+#include "menu.hpp"
 #include <cstdio>
 #include <cstdlib>
 #define CHECK(x) do{if(!(x)){std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);std::abort();}}while(0)
@@ -31,7 +32,10 @@ int main(){
  CHECK(!gate.tick(true,false,21000));CHECK(!gate.tick(true,true,22000));CHECK(!gate.tick(false,true,22001));CHECK(gate.tick(true,true,22002));
  for(unsigned i=0;i<0x2000;i++)CHECK(ordinary_event(i));
  CHECK(!ordinary_event(0x2001)&&!ordinary_event(0x2002)&&!ordinary_event(0xffffffffu));
- PanelPoint cursor;CHECK(cursor.tool()==1);cursor.move(-999,999);CHECK(cursor.tool()==3);cursor.move(999,0);CHECK(cursor.tool()==5);
+ PanelPoint cursor;CHECK(cursor.tool()==4);cursor.move(-2000,2000);CHECK(cursor.tool()==3);cursor.move(2000,0);CHECK(cursor.tool()==5);
+ at::Camera rayCam{{2020,1850,78},{1,0,0},{0,1,0},{0,0,1},1.2,.8};
+ auto dRay=cursor_ray(rayCam,.2,.7);at::Screen screen{};CHECK(at::project(rayCam,rayCam.pos+dRay*10.,screen));CHECK(std::abs(screen.x-.2)<1e-8&&std::abs(screen.y-.7)<1e-8);
+ CHECK(menu::screen_hit(50./1920,60./1080,1920,1080)==0);CHECK(menu::screen_hit(610./1920,60./1080,1920,1080)==-1);CHECK(!menu::screen_panel(.5,.5,1920,1080));
  CHECK(pressed(1)&&!pressed(2)&&!pressed(8));
  std::puts("PASS flight pose, normalized motion, dt/speed/range limits, native matrix/lens, six tools, bounded held strokes and release/failure gates");
 }

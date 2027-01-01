@@ -13,6 +13,7 @@ static int epoch=0,seen=0;
 static unsigned resetSeen=0;
 static uint64_t last=0;
 static std::atomic<bool> enabled{false};
+static std::atomic<uint64_t> nextDue{0};
 static std::atomic<int> applied{0},stateForHud{0};
 static std::atomic<int> rxSerial{0},rxRevision{0},rxTotal{0},rxResult{0},rxOffset{0},luaState{0},luaCount{0};
 static std::atomic<unsigned> received{0};
@@ -24,6 +25,7 @@ static void init(uintptr_t b){
  enabled=supported;
 }
 static bool wanted(){return enabled.load();}
+static bool due(){return enabled.load()&&GetTickCount64()>=nextDue.load();}
 static void store(int f,int v){InterlockedExchange(reinterpret_cast<volatile LONG*>(objects[f]+0x48),LONG(v));}
 static bool load(int f,int&v){return get(objects[f]+0x48,v);}
 static void invalidate(){
@@ -32,7 +34,7 @@ static void invalidate(){
 }
 static void main_tick(){
  if(!enabled)return;
- const auto now=GetTickCount64();if(now>=last&&now-last<25)return;last=now;
+ const auto now=GetTickCount64();if(now<nextDue.load())return;last=now;nextDue=now+(luaState.load()==1?25:80);
  uintptr_t sys=0,env=0,c=0,vt=0;int state=-1;
  if(!system_read(base,sys,state)||!get(sys+0x20,env)||!env||!get(env+0xa8,c)||!c||!get(c,vt)||vt!=base+0x3dce830||!construction_bridge::anchors_ok(base)){
   if(world.terrain)invalidate();
@@ -45,7 +47,7 @@ static void main_tick(){
   for(int i=0;i<Count;++i){
    uintptr_t v=find(c,names[i].c_str());
    if(v){if(objects[i]!=v){failed=true;enabled=false;stateForHud=-1;return;}}
-   else v=reg(c,names[i].c_str(),0,0,"Architect Alpha18 Rev4 vegetation snapshot",nullptr);
+   else v=reg(c,names[i].c_str(),0,0,"Architect Alpha18 Rev5 vegetation snapshot",nullptr);
    if(!construction_bridge::valid_object(v)||find(c,names[i].c_str())!=v){failed=true;enabled=false;stateForHud=-1;return;}
    objects[i]=v;
   }

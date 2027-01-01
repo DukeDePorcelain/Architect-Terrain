@@ -198,6 +198,25 @@ System.RemoveEntity=remove
 for i=1,6 do vars.at18_tick=4+i;B:poll() end
 check(vars.at18_ack==6 and vars.at18_result==1 and not entities[delayed])
 for i=1,6 do B:poll() end;check(not B.active and vars.at18_ready==0)
+-- Rev5 edit epoch remains stable across reconnect; rollback preserves old
+-- owned entities and prior grass, even when Undo history is exhausted.
+B:beginEdit(99);local earlier=B.rows[1];local priorId=next(earlier.owned)
+local sceneBefore=store[B.tag];local grassBefore=store[B.grassTag]
+B:beginEdit(99);check(B:place({x=190,y=190,z=20}));check(rows()==6)
+stroke.op=18;stroke.x=190000;stroke.y=190000;check(B:command(stroke))
+B.undo={};B.redo={};check(not B:cancelEdit(98));for i=1,20 do local v=B:cancelEdit(99);if v~=nil then check(v);break end end
+check(rows()==5 and B.rows[1]==earlier and entities[priorId]~=nil)
+check(store[B.tag]==sceneBefore and store[B.grassTag]==grassBefore)
+check(B:cancelEdit(99))
+-- Actual wire op20 is asynchronous and ACKs only after the completed rollback.
+vars.at18_epoch=100;vars.at18_session=8;vars.at18_seq=0;vars.at18_tick=30;vars.at18_op=0
+B:poll();check(B.active and vars.at18_ready==8 and B.editEpoch==100)
+check(B:place({x=195,y=195,z=20}));check(rows()==6)
+vars.at18_seq=1;vars.at18_tick=31;vars.at18_op=20;B:poll();check(B.cancelJob and vars.at18_ack==0)
+for i=32,55 do vars.at18_tick=i;B:poll();if vars.at18_ack==1 then break end end
+check(vars.at18_ack==1 and vars.at18_result==1 and rows()==5 and not B.cancelJob)
+vars.at18_op=10;vars.at18_seq=2;vars.at18_tick=58;B:poll()
+check(vars.at18_ack==2 and vars.at18_result==-1 and vars.at18_reason==1)
 -- Corrupt scene refuses writes and restore, without deleting saved data.
 B.rows={};B.loaded=false;B.locked=false;store[B.tag]="AT18SC1;bad";B:load();check(B.locked and not B.loaded and store[B.tag]=="AT18SC1;bad")
 print("PASS: actual Lua backend, house proxy count="..count..", placement/move/delete, grouped fence undo/redo, save backup/rollback, grid/search, replay, session ACK/dedup/expiry, corruption; grass footprint, brush/restore history, native snapshot ACK, profile failure/reload")

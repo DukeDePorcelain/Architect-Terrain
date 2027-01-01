@@ -53,5 +53,10 @@ int main(){
  for(size_t i=0;i<MaxTickets;i++)CHECK(b.decision({0x10000+i,0x20000,cell,0,1},old,1)==Decision::Ready);
  CHECK(b.decision({0x999999,0x20000,cell,0,1},old,1)==Decision::Full);
  b.prune(q);CHECK(b.items.empty());
+ // Latest revision wins and a continuous burst cannot defer indefinitely.
+ Queue q5;auto a=q5.begin();q5.publish(1,a,1000,1,2,150);CHECK(q5.due(1149).empty());
+ q5.publish(1,q5.begin(),1110,0,3,150);CHECK(q5.due(1259).empty());CHECK(q5.due(1260).size()==1);
+ q5.publish(1,q5.begin(),1490,0,3,150);CHECK(q5.due(1500).size()==1);
+ q5.publish(1,q5.begin(),1491,-10000,10000);CHECK(q5.due(1491).size()==1);
  std::puts("PASS queue: coalescing, completion, native retry, failed parse, ABA identity, expiry, reset, bounds");
 }

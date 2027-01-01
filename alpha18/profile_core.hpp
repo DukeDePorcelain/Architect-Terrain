@@ -115,6 +115,31 @@ struct Profile {
   return out;
  }
 };
+// Session rollback is independent of the bounded Undo history. Compare only
+// height codes from the same world fingerprint; partition into native-safe 8m tiles.
+inline bool session_delta(const Profile&current,const Profile&baseline,std::vector<brush::Stroke>&out){
+ out.clear();if(current.name!=baseline.name||!current.valid()||!baseline.valid())return false;
+ std::map<TileId,brush::Stroke> tiles;std::set<int> keys;
+ for(auto&kv:current.sectors)keys.insert(kv.first);
+ for(auto&kv:baseline.sectors)keys.insert(kv.first);
+ for(int key:keys){
+  auto ci=current.sectors.find(key),bi=baseline.sectors.find(key);
+  const Sector*c=ci==current.sectors.end()?nullptr:&ci->second;
+  const Sector*b=bi==baseline.sectors.end()?nullptr:&bi->second;
+  if(c&&b&&(c->base!=b->base||c->step!=b->step||c->originalHash!=b->originalHash))return false;
+  std::map<unsigned,std::pair<const Record*,const Record*>> records;
+  if(c)for(auto&r:c->words)records[r.index].first=&r;
+  if(b)for(auto&r:b->words)records[r.index].second=&r;
+  for(auto&kv:records){
+   auto a=kv.second.first,z=kv.second.second;
+   if(a&&z&&a->original!=z->original)return false;
+   unsigned from=a?a->target:z->original,to=z?z->target:a->original;
+   if(from!=to)tiles[tile_for(key,kv.first)].push_back({key,kv.first,uint32_t(from)<<20,uint32_t(to)<<20});
+  }
+ }
+ for(auto&kv:tiles)out.push_back(std::move(kv.second));
+ return true;
+}
 inline void append(Bytes&b,uint64_t n,unsigned size){for(unsigned i=0;i<size;i++){b.push_back(uint8_t(n));n>>=8;}}
 inline Bytes encode(const Profile&p){
  if(!p.valid())return {};

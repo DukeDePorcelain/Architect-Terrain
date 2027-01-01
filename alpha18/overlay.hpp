@@ -13,7 +13,7 @@ struct OverlayFrame {
  std::array<at::Screen,2> anchors{};std::array<bool,2> anchorVisible{};
  wchar_t title[240]{},context[240]{},label[240]{};
  COLORREF brushColor=RGB(100,255,100);
- bool hit=false,flying=false,palette=false,construction=false;
+ bool hit=false,flying=false,palette=false,construction=false,cursor=false,hud=true;
  int page=0,selected=-1;bool catalog=false;
  int selectedTool=0;double speed=0;flight::PanelPoint pointer{};
  wchar_t flightLine[240]{};
@@ -28,7 +28,7 @@ class Overlay {
  HGDIOBJ original=nullptr;
  uint32_t* pixels=nullptr;
  int width=0,height=0;
- uint64_t nextLog=0;
+ uint64_t nextLog=0,lastHash=0;bool displayed=false;
  static LRESULT CALLBACK wndproc(HWND h,UINT m,WPARAM w,LPARAM l){
   if(m==WM_NCHITTEST)return HTTRANSPARENT;
   if(m==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
@@ -92,9 +92,20 @@ public:
    const uint64_t now=GetTickCount64();const bool report=now>=nextLog;
    if(report)nextLog=now+60000;
    int w=int(r.right-r.left),h=int(r.bottom-r.top);
+   uint64_t hash=14695981039346656037ull;
+   auto mix=[&](uint64_t n){hash=(hash^n)*1099511628211ull;};
+   for(auto n:{r.left,r.top,r.right,r.bottom})mix(uint64_t(n));
+   mix(f.hud);mix(f.hit);mix(f.palette);mix(f.catalog);mix(f.cursor);mix(f.page);mix(f.selected);mix(f.brushColor);
+   for(const auto*c=f.title;*c;++c)mix(*c);
+   if(f.cursor){mix(int(f.pointer.x*(w-1)));mix(int(f.pointer.y*(h-1)));}
+   if(f.hit)for(unsigned i=0;i<at::RingPoints;++i){mix(f.visible[i]);if(f.visible[i]){mix(int(f.points[i].x*(w-1)));mix(int(f.points[i].y*(h-1)));}}
+   for(unsigned i=0;i<2;++i){mix(f.anchorVisible[i]);if(f.anchorVisible[i]){mix(int(f.anchors[i].x*(w-1)));mix(int(f.anchors[i].y*(h-1)));}}
+   if(displayed&&hash==lastHash&&!report)return;
    auto begin=std::chrono::steady_clock::now();
-   auto bounds=at::overlay_bounds(w,h,f.hit,f.points,f.visible,f.anchors,f.anchorVisible,f.flightLine[0]?178:98);
-   if(f.palette||(!f.hit&&!f.anchorVisible[0]&&!f.anchorVisible[1]))bounds={0,0,std::min(w,640),std::min(h,f.palette&&!f.catalog?272:64)};
+   auto bounds=at::overlay_bounds(w,h,f.hit,f.points,f.visible,f.anchors,f.anchorVisible,f.flightLine[0]?178:98,false,f.hud);
+   if(f.hud&&f.palette&&!f.catalog){bounds.left=0;bounds.top=0;bounds.right=std::max(bounds.right,std::min(w,640));bounds.bottom=std::max(bounds.bottom,std::min(h,272));}
+   if(f.cursor){int x=int(f.pointer.x*(w-1)),y=int(f.pointer.y*(h-1));bounds.left=std::min(bounds.left,std::max(0,x-3));bounds.top=std::min(bounds.top,std::max(0,y-3));bounds.right=std::max(bounds.right,std::min(w,x+15));bounds.bottom=std::max(bounds.bottom,std::min(h,y+17));}
+   if(bounds.left>=bounds.right||bounds.top>=bounds.bottom){hide();return;}
    int bw=bounds.width(),bh=bounds.height();
    if(!resize(bw,bh)){if(report)fprintf(log,"OVERLAY surface=FAIL size=%dx%d error=%lu\n",bw,bh,(unsigned long)GetLastError());hide();return;}
    if(!SetViewportOrgEx(surface,-bounds.left,-bounds.top,nullptr)){hide();return;}
@@ -103,24 +114,26 @@ public:
    memset(pixels,0,count*sizeof(*pixels));
    RECT panel{16,16,std::min(w-16,616),f.palette&&!f.catalog?std::min(h-4,252):54};
    const auto fill=[&](RECT r,COLORREF color){auto br=CreateSolidBrush(color);if(br){FillRect(surface,&r,br);DeleteObject(br);}};
-   fill(panel,RGB(23,30,34));
+   if(f.hud)fill(panel,RGB(23,30,34));
    SetBkMode(surface,TRANSPARENT);
    HGDIOBJ oldFont=SelectObject(surface,GetStockObject(DEFAULT_GUI_FONT));
    constexpr UINT flags=DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX|DT_VCENTER;
    RECT bar{27,17,panel.right-8,53};
-   SetTextColor(surface,RGB(235,240,229));DrawTextW(surface,f.title,-1,&bar,flags);
-   if(f.palette&&!f.catalog){
+   if(f.hud){SetTextColor(surface,RGB(235,240,229));DrawTextW(surface,f.title,-1,&bar,flags);}
+   if(f.hud&&f.palette&&!f.catalog){
     const int left=24,right=panel.right-8,top=55,bottom=panel.bottom-7;
-    const int hover=menu::hit(f.pointer.x,f.pointer.y);
+    const int hover=f.cursor?menu::screen_hit(f.pointer.x,f.pointer.y,w,h):-1;
     for(int i=0;i<15;i++){
      int col=i%3,row=i/3;
      RECT tile{left+(right-left)*col/3,top+(bottom-top)*row/5,left+(right-left)*(col+1)/3-3,top+(bottom-top)*(row+1)/5-3};
-     const bool on=i==f.page||i==f.selected;
+     const bool on=i==(f.page==2?1:f.page)||i==f.selected;
      fill(tile,i==hover?RGB(76,99,102):on?RGB(35,91,77):RGB(39,49,54));
      SetTextColor(surface,i==8&&f.page==1?RGB(255,154,136):on?RGB(169,255,209):RGB(235,238,230));
      DrawTextW(surface,menu::label(f.page,i),-1,&tile,flags|DT_CENTER);
     }
-    const int x=left+int(f.pointer.x*(right-left-1)),y=top+int(f.pointer.y*(bottom-top-1));
+    }
+   if(f.cursor){
+    const int x=int(f.pointer.x*(w-1)),y=int(f.pointer.y*(h-1));
     POINT arrow[]={{x,y},{x+2,y+13},{x+5,y+9},{x+12,y+8}};
     auto brush=SelectObject(surface,GetStockObject(WHITE_BRUSH));Polygon(surface,arrow,4);SelectObject(surface,brush);
    }
@@ -163,16 +176,16 @@ public:
    DWORD updateError=updated?0:GetLastError();
    BOOL positioned=FALSE;DWORD positionError=0;
    if(updated){
-    positioned=SetWindowPos(window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    positioned=displayed?TRUE:SetWindowPos(window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
     if(!positioned)positionError=GetLastError();
    }
    if(report){
     double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
-    fprintf(log,"OVERLAY update=%d error=%lu topmost=%d posError=%lu visible=%d hwnd=%p target=%d,%d %dx%d segments=%u opaque=%zu surface=%dx%d bytes=%zu render_ms=%.3f\n",int(updated),(unsigned long)updateError,int(positioned),(unsigned long)positionError,int(IsWindowVisible(window)),(void*)targetWindow,int(r.left),int(r.top),w,h,segments,opaque,bw,bh,count*4,ms);
+    fprintf(log,"OVERLAY lane=%s update=%d error=%lu topmost=%d posError=%lu visible=%d hwnd=%p target=%d,%d %dx%d segments=%u opaque=%zu surface=%dx%d bytes=%zu render_ms=%.3f\n",f.hud?"hud":"world",int(updated),(unsigned long)updateError,int(positioned),(unsigned long)positionError,int(IsWindowVisible(window)),(void*)targetWindow,int(r.left),int(r.top),w,h,segments,opaque,bw,bh,count*4,ms);
    }
-   if(!updated||!positioned)hide();
+   if(!updated||!positioned)hide();else{displayed=true;lastHash=hash;}
  }
- void hide(){if(window&&IsWindowVisible(window))ShowWindow(window,SW_HIDE);}
+ void hide(){displayed=false;if(window&&IsWindowVisible(window))ShowWindow(window,SW_HIDE);}
  void pump(){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}}
  ~Overlay(){if(window)DestroyWindow(window);release();if(ownClass)UnregisterClassW(className,module);}
 };

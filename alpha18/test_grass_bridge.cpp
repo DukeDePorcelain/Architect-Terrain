@@ -53,7 +53,7 @@ static bool set_masks(Layout,const std::vector<grass::Wire>&r){active=r;++commit
 #include "grass_bridge_win.hpp"
 static int& gv(int f){return variables.at(grass_bridge::names[f])->val;}
 static int serial=0;
-static void gtick(uint64_t ms){clockNow=ms;grass_bridge::main_tick();}
+static void gtick(uint64_t ms){clockNow=ms*3;grass_bridge::main_tick();}
 static void submit(int epoch,int rev,int count,int offset,const std::vector<grass::Wire>&rows,uint64_t t){
  using namespace grass_bridge;
  gv(ReqEpoch)=epoch;gv(Revision)=rev;gv(Total)=count;gv(Offset)=offset;

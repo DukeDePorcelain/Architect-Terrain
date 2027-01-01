@@ -90,6 +90,23 @@ int main(){
  CHECK(second.stroke(b,CX,TestCenterY,3,.25).status!=Status::Ok&&b.puts==n);
  CHECK(restore_all(b,second,p)>0);
  CHECK(same_as(b,resetState));
+ // Rev5 session rollback survives history clear, preserves older edits and
+ // includes vertices reset to their original values during the session.
+ {Mock m;Editor e;Profile live;four(m,e);guard(e,live);
+  apply(m,e,live,BX,BY,5,{Mode::Raise,.5,{},{}});auto baseline=live;auto old=m.dump();e.clear_history();
+  e.begin_stroke();apply(m,e,live,BX,BY,6,{Mode::Lower,.25,{},{}});unsigned g=e.undo_group();
+  apply(m,e,live,BX+3,BY+3,4,{Mode::Raise,.4,{},{}});CHECK(e.undo_group()==g);e.end_stroke();
+  auto u=e.undo(m);CHECK(u.status==Status::Ok&&live.capture(e,u)&&e.redo_group()==g); // actual group segment
+  auto rd=e.redo(m);CHECK(rd.status==Status::Ok&&live.capture(e,rd)&&e.undo_group()==g);
+  apply(m,e,live,BX,BY,3,{Mode::Reset,.05,{},{}});e.clear_history();
+  std::vector<Stroke> patches;CHECK(session_delta(live,baseline,patches)&&!patches.empty());
+  for(auto&patch:patches){
+   auto res=e.replay(m,patch,[&](int k,const View&v){return live.verify(k,v,e,true)&&(live.sectors.count(k)||!baseline.sectors.count(k)||baseline.verify(k,v,e,false));});
+   CHECK(res.status==Status::Ok&&live.capture(e,res));
+  }
+  CHECK(same_as(m,old)&&encode(live)==encode(baseline));check_seams(m,SX,SY);
+  CHECK(session_delta(live,baseline,patches)&&patches.empty());
+ }
  // Real filesystem transactions + isolated named profiles.
  const auto temp=fs::temp_directory_path()/("architect16-test-"+std::to_string(pid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
  CHECK(fs::create_directory(temp));auto root=temp/"profiles";auto selector=temp/"selector";
@@ -97,7 +114,7 @@ int main(){
  Bytes firstCommit,secondCommit;
  {
   Store store;Profile disk;CHECK(store.open(root,"village",disk)&&disk.count()==0);disk=prior;
-  CHECK(store.save(disk)&&disk.generation==1);CHECK(read_bytes(store.path(),firstCommit));
+  CHECK(store.save(disk)&&disk.generation==1);CHECK(read_bytes(store.path(),firstCommit));CHECK(store.checkpoint(disk));Bytes sessionBackup;CHECK(read_bytes(store.path().parent_path()/"terrain.atp.session.bak",sessionBackup)&&sessionBackup==firstCommit);
   {auto wrong=disk;wrong.name="different";CHECK(!store.save(wrong));wrong.name=disk.name;--wrong.generation;CHECK(!store.save(wrong));}
   Store competing;Profile invalid;CHECK(!competing.open(root,"village",invalid));
   Store other;Profile otherProfile;CHECK(other.open(root,"other",otherProfile)&&otherProfile.count()==0&&other.save(otherProfile));
@@ -125,5 +142,5 @@ int main(){
  {CHECK(fs::create_directory(root/"outside"));fs::create_directory_symlink(root/"outside",root/"p_unsafe");Store unsafe;Profile disk;CHECK(!unsafe.open(root,"unsafe",disk));}
 #endif
  fs::remove_all(temp);
- std::puts("PASS Alpha16: exact persistent replay, idempotence, seam/halo, reset/undo/redo, streaming, profile codec, corruption, real atomic filesystem/backup/lock, profile isolation");
+ std::puts("PASS Alpha16+Rev5 session delta and grouped history: exact persistent replay, idempotence, seam/halo, reset/undo/redo, streaming, profile codec, corruption, real atomic filesystem/backup/lock, profile isolation");
 }

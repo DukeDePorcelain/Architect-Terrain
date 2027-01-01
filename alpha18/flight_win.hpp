@@ -38,11 +38,12 @@ static uintptr_t base=0;
 static Setter originalSetter=nullptr;
 static Clear clearDigital=nullptr,clearAnalog=nullptr;static Recalc recalc=nullptr;
 static Post originalPost=nullptr,originalTouch=nullptr;
-static std::atomic<bool> installed{false},requested{false},active{false},panel{false};
+static std::atomic<bool> installed{false},requested{false},active{false},panel{false},cameraLook{false},resumePose{false},typing{false};
 static std::atomic<uintptr_t> window{0},capturedInput{0};
 static std::atomic<uint64_t> heartbeat{0},lastApplied{0},lastSetter{0},blocked{0},touches{0},generation{0};
 static std::atomic<uintptr_t> lastSite{0};
-static std::atomic<int> mx{0},my{0},speedDelta{0};
+static std::atomic<uint64_t> cameraSamples{0},cameraSpan{0},cameraMax{0};
+static std::atomic<int> mx{0},my{0},speedDelta{0},brushDelta{0},strengthDelta{0},clientW{1280},clientH{720};
 static std::atomic<bool> leftButton{false};
 static std::mutex poseGuard;
 static flight::Pose pose{};
@@ -52,6 +53,8 @@ static uint64_t previousFrame=0;
 static uintptr_t ownerInput=0,ownerSystem=0;
 static uint64_t ownerGeneration=0; // main-thread only
 static bool engaged=false;
+static uintptr_t savedSystem=0;
+static bool wasLooking=false;
 static bool key(int v){return (GetAsyncKeyState(v)&0x8000)!=0;}
 static bool main_thread(){DWORD tid=0;return base&&get(base+0x492b9a8,tid)&&tid==GetCurrentThreadId();}
 static void post_event(void*,const void*,bool);
@@ -86,7 +89,7 @@ static void post_event(void* input,const void* event,bool force){
    if((id==0x10a||id==0x10b)&&get(p+0x18,value)&&std::isfinite(value)&&std::abs(value)<10000){
     add_bounded(id==0x10a?mx:my,int(std::lround(std::clamp(value,-800.f,800.f)*64)),51200);
    }else if((id==0x108||id==0x109)&&get(p+4,state)&&flight::pressed(state)){
-    add_bounded(speedDelta,id==0x108?1:-1,6);
+    add_bounded(key(VK_RBUTTON)?speedDelta:key(VK_SHIFT)?strengthDelta:brushDelta,id==0x108?1:-1,6);
    }
    return;
   }
@@ -102,7 +105,7 @@ static void clear_keys(uintptr_t input){
  clearAnalog(reinterpret_cast<void*>(input));
 }
 static void deactivate(uintptr_t system){
- active=false;capturedInput=0;leftButton=false;mx=0;my=0;speedDelta=0;lastApplied=0;
+ active=false;capturedInput=0;leftButton=false;mx=0;my=0;speedDelta=0;lastApplied=0;cameraLook=false;wasLooking=false;
  if(engaged){
   uintptr_t input=0;
   if(system==ownerSystem&&live_input(system,input)&&input==ownerInput)clear_keys(input);
@@ -113,7 +116,10 @@ static __declspec(noinline) void* set_camera(void* system,const void* source){
  const auto site=reinterpret_cast<uintptr_t>(AT_RETURN_ADDRESS());
  void* result=originalSetter(system,source);
  if(site!=base+0x7f7518||!main_thread())return result;
- lastSite=site-base;lastSetter=GetTickCount64();
+ lastSite=site-base;const auto sampleNow=GetTickCount64(),sampleBefore=lastSetter.exchange(sampleNow);
+ if(sampleBefore&&sampleNow>sampleBefore&&sampleNow-sampleBefore<=2000){auto gap=sampleNow-sampleBefore;++cameraSamples;cameraSpan+=gap;
+  auto largest=cameraMax.load();while(gap>largest&&!cameraMax.compare_exchange_weak(largest,gap)){}
+ }
  uintptr_t sys=0,input=0;int state=-1;
  if(!system_read(base,sys,state)||sys!=reinterpret_cast<uintptr_t>(system))return result;
  if(!lease()||state!=13||!live_input(sys,input)||!writable(sys+0x288,0x300)){
@@ -131,21 +137,21 @@ static __declspec(noinline) void* set_camera(void* system,const void* source){
  const auto session=generation.load();
  if(!engaged||ownerInput!=input||ownerSystem!=sys||ownerGeneration!=session){
   deactivate(sys);
-  if(!pose.begin(natural)){requested=false;return result;}
-  pointer={};clear_keys(input);ownerInput=input;ownerSystem=sys;ownerGeneration=session;engaged=true;
+  const bool resume=resumePose.exchange(false)&&savedSystem==sys&&at::dot(pose.origin-natural.pos,pose.origin-natural.pos)<4.;
+  if(!resume){if(!pose.begin(natural)){requested=false;return result;}pointer={};}
+  savedSystem=sys;clear_keys(input);ownerInput=input;ownerSystem=sys;ownerGeneration=session;engaged=true;
  }
  const uint64_t now=GetTickCount64();
  const double dt=previousFrame&&now>=previousFrame?double(now-previousFrame)/1000:0.;
  previousFrame=now;playerCamera=natural;
  double dx=mx.exchange(0)/64.,dy=my.exchange(0)/64.;
- if(!panel.load()){dx+=(int(key(VK_RIGHT))-int(key(VK_LEFT)))*dt*400;dy+=(int(key(VK_DOWN))-int(key(VK_UP)))*dt*400;}
+ const bool look=key(VK_RBUTTON);cameraLook=look;
+ if(look!=wasLooking){dx=dy=0;wasLooking=look;}
  pose.change_speed(speedDelta.exchange(0));
- if(panel.load())pointer.move(dx,dy);
- else{
-  const bool modifier=key(VK_CONTROL)||key(VK_MENU);
-  flight::Keys keys{!modifier&&key('W'),!modifier&&key('S'),!modifier&&key('A'),!modifier&&key('D'),!modifier&&key('E'),!modifier&&key('Q'),key(VK_SHIFT),leftButton.load()||key(VK_LBUTTON)};
-  pose.step(keys,dx,dy,dt);
- }
+ if(!look)pointer.move(dx,dy,clientW.load(),clientH.load());
+ const bool modifier=key(VK_CONTROL)||key(VK_MENU)||typing.load();
+ flight::Keys keys{!modifier&&key('W'),!modifier&&key('S'),!modifier&&key('A'),!modifier&&key('D'),!modifier&&key('E'),!modifier&&key('Q'),key(VK_SHIFT),leftButton.load()||key(VK_LBUTTON)};
+ pose.step(keys,look?dx:0,look?dy:0,dt);
  expectedCamera=pose.camera(natural.tanX,natural.tanY);
  if(!at::camera_ok(expectedCamera)){deactivate(sys);requested=false;return result;}
  if(!lease()||generation.load()!=session){deactivate(sys);return result;}
@@ -189,12 +195,12 @@ static bool install(FILE*f,uintptr_t b){
  }
  installed=true;fprintf(f,"FLIGHT anchors PASS; native setter and input event slots installed (inactive)\n");return true;
 }
-static bool start(HWND target){
+static bool start(HWND target,bool resume=false){
  auto n=GetTickCount64(),last=lastSetter.load();
  if(!installed||!target||!last||n<last||n-last>1000||GetModuleHandleW(L"KCD2_TPVCamera.asi"))return false;
- mx=0;my=0;speedDelta=0;leftButton=false;panel=false;window=reinterpret_cast<uintptr_t>(target);heartbeat=n;++generation;requested=true;return true;
+ mx=0;my=0;speedDelta=0;brushDelta=0;strengthDelta=0;leftButton=false;panel=false;resumePose=resume;window=reinterpret_cast<uintptr_t>(target);heartbeat=n;++generation;requested=true;return true;
 }
-static void stop(){requested=false;active=false;panel=false;leftButton=false;mx=0;my=0;speedDelta=0;}
+static void stop(){typing=false;requested=false;active=false;panel=false;cameraLook=false;leftButton=false;mx=0;my=0;speedDelta=0;brushDelta=0;strengthDelta=0;}
 static void pulse(HWND target){
  if(!requested)return;
  uintptr_t cam=0,post=0,touch=0;

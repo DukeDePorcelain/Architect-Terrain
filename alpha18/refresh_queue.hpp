@@ -15,18 +15,21 @@ struct Work {
  Time published=0,deadline=0,next=0;
  float low=0,high=0;
  bool dirty=false;
+ Time burst=0;
 };
 enum class Scan { Complete, Deferred, Fast, Streaming, Inactive, Failed };
 struct Queue {
  std::map<int,Work> cells;
  uint64_t revision=0;
  uint64_t begin(){return ++revision;}
- void publish(int key,uint64_t rev,Time now,float low,float high){
+ void publish(int key,uint64_t rev,Time now,float low,float high,Time settle=0){
   auto&c=cells[key];
   // Native vegetation cells keep their ORIGINAL vertical bounds. Retain the
   // full vertical extent across successive completed strokes as well as Undo.
   if(c.rev){low=std::min(low,c.low);high=std::max(high,c.high);}
-  c={rev,now,now+Lifetime,now,low,high,true};
+  const Time first=c.dirty&&c.burst?c.burst:now;
+  const Time due=settle?std::max(now,std::min(now+settle,first+500)):now;
+  c={rev,now,now+Lifetime,due,low,high,true,first};
  }
  size_t pending()const{size_t count=0;for(auto&c:cells)count+=c.second.dirty;return count;}
  unsigned expire(Time now){

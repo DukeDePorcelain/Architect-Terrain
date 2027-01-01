@@ -344,6 +344,7 @@ function B:grassPoll()
  if (self.grassBackoff or 0)>0 then self.grassBackoff=self.grassBackoff-1;return end
  -- Do not publish a transient empty scene while save data is loading.
  if not self.loaded or A:level()~=self.map then return end
+ if self.cancelJob and self.grassDirty then return end -- send final desired masks once after rollback
  if self.grassDirty then
   self.grassDirty=false;self.grassApplied=false;self.grassRevision=(self.grassRevision or 0)+1
   self.grassTransfer={rows=self:maskSnapshot(),rev=self.grassRevision,offset=0}
@@ -452,6 +453,39 @@ function B:history(redo)
  if ok then table.remove(from);to[#to+1]=t end
  return ok
 end
+-- Session baseline survives transport reconnects, but never a world reload.
+-- Diff owned UIDs only; pre-existing equivalent objects are not respawned.
+function B:beginEdit(epoch)
+ if not epoch or epoch<=0 or epoch==self.editEpoch then return end
+ self.editEpoch=epoch;self.sessionRows={}
+ for _,r in ipairs(self.rows) do self.sessionRows[#self.sessionRows+1]=clone(r) end
+ self.sessionGrass=copylist(self.grassRows or {})
+ self.undo={};self.redo={}
+ log("SESSION baseline epoch="..epoch.." rows="..#self.sessionRows)
+end
+function B:cancelEdit(epoch)
+ if epoch~=self.editEpoch or not self.sessionRows or self.grassLocked or self.locked then return false end
+ if next(self.retiring) then return nil end
+ self.undo={};self.redo={}
+ local current,baseline={},{ }
+ for _,r in ipairs(self.rows) do current[r.uid]=r end
+ for _,r in ipairs(self.sessionRows) do baseline[r.uid]=r end
+ -- Delete only additions first to release budget; at most one owned
+ -- assembly is replaced per Lua tick, never all buildings in one frame.
+ for _,r in ipairs(self.rows) do
+  if not baseline[r.uid] then if not self:transaction({clone(r)},{}) then return false end;return nil end
+ end
+ for _,r in ipairs(self.sessionRows) do
+  local old=current[r.uid]
+  if not eq(old,r) then
+   if not self:transaction(old and {clone(old)} or {},{r}) then return false end
+   return nil
+  end
+ end
+ if not self:grassSave(copylist(self.sessionGrass)) then log("SESSION partial rollback: grass save refused; retry");return false end
+ self.undo={};self.redo={};self.moving=nil;self.anchor=nil;self.ghostKey=nil
+ log("SESSION rollback epoch="..epoch);return true
+end
 local function catalog()
  local out={}
  for i,c in ipairs(A.catalog) do if modelok(i) then out[#out+1]=i end end
@@ -473,9 +507,10 @@ function B:step(d)
  for j,i in ipairs(self.catalog) do if i==self.index then return self:select(self.catalog[(j-1+d)%#self.catalog+1]) end end
 end
 function B:stop()
- self.waitRemoval=nil
+ self.waitRemoval=nil;self.cancelJob=nil
  local wasActive=self.active
  if self.active then
+  self.savedYaw=self.yaw;self.savedOffset=self.offset;self.savedLine=self.line
   self.active=false;
   if A.spec==self.spec then pcall(A.stop,A) end
   A.nativeActive=false
@@ -484,13 +519,15 @@ function B:stop()
  end
  if wasActive then set("ready",0) end
 end
-function B:start()
+function B:start(epoch)
  if not self.loaded or self.locked or not player or not mercenaries or mercenaries.ActivePlacement or mercenaries.WallBuildActive or (mercenaries.BL and mercenaries.BL.placing) then return false end
  self.catalog=catalog();if #self.catalog==0 then return false end
- self.query="";self.cursor=1;self:search()
+ local resume=epoch and epoch>0 and epoch==self.editEpoch
+ if not resume then self.query="";self.cursor=1 end;self:search()
  local preferred
  for _,i in ipairs(self.catalog) do if A.catalog[i][6]=="building12" and A.catalog[i][1]=="house_1s_2r_a" then preferred=i;break end end
  self:select(modelok(self.lastIndex or 0) and self.lastIndex or preferred or self.catalog[1])
+ if resume then self.yaw=self.savedYaw or 0;self.offset=self.savedOffset or 0;self.line=self.savedLine or false end
  self.hiddenGhost=false;self.active=true;A.nativeActive=true
  A:installInputGuard()
  self.spec={info={already="Architect18",cancelled="",raised="",aim="",blocked="",limit=""},atMax=function() return false end,
@@ -591,17 +628,19 @@ function B:place(p)
  self.moving=nil;self.anchor=nil;self.ghostKey=nil;return true
 end
 function B:command(w)
- local op,arg=w.op,w.arg
+ local op,arg=w.op,w.arg or 0
  if op>=13 and op<=17 then
   if w.panel~=1 then return false end
   if op==13 and arg>=32 and arg<=126 and #self.query<40 then self.query=self.query..string.char(arg);self.cursor=1;self:search()
   elseif op==14 then self.query=self.query:sub(1,-2);self.cursor=1;self:search()
   elseif op==15 then self.query="";self.cursor=1;self:search()
-  elseif op==16 then return self.matches[self.cursor] and self:select(self.matches[self.cursor]) or false
+  elseif op==16 then return self.matches[arg>0 and (math.floor((self.cursor-1)/8)*8+arg) or self.cursor] and self:select(self.matches[arg>0 and (math.floor((self.cursor-1)/8)*8+arg) or self.cursor]) or false
   elseif op==17 then self.cursor=math.max(1,math.min(#self.matches,self.cursor+(arg<0 and -1 or 1))) end
   return true
  end
- if w.panel==1 and op~=10 and op~=11 then return false end
+ if op==20 then return self:cancelEdit(w.epoch) end
+ -- Selection/rotation/grid/history are safe while pointer is over toolbar.
+ if w.panel==1 and (op==1 or op==8 or op==9 or op==18 or op==19) then return false end
  if op==18 or op==19 then if w.grass~=1 then return false end;return self:grassStroke(w,op==19) end
  if op==1 then return self:place(self:target(w))
  elseif op==2 then self.anchor=nil;self.moving=nil;self.ghostKey=nil;return true
@@ -623,7 +662,7 @@ local function wire()
  if cv("active")~=1 then return nil end
  local w={}
  for _,k in ipairs({"active","session","tick","seq","op","arg","x","y","z","px","py","pz","dx","dy","dz","valid","panel","grass"}) do w[k]=cv(k);if not w[k] or w[k]%1~=0 or math.abs(w[k])>1000000000 then return nil end end
- w.action=cv("action") or 0
+ w.action=cv("action") or 0;w.epoch=cv("epoch") or 0
  return w
 end
 function B:poll()
@@ -636,7 +675,7 @@ function B:poll()
   for _,r in ipairs(self.rows) do for id,e in pairs(r.owned or {}) do
    if System.GetEntity(id)==e then pcall(System.RemoveEntity,id);if System.GetEntity(id)==e then lingering=true end end
   end end
-  self.retiring={};self.rows={};self.undo={};self.redo={};self.grassRows={};self.grassDirty=true;self.grassApplied=false;self.loaded=false;self.locked=lingering;self.disk=nil;self.session=0;self.lastTick=-1
+  self.retiring={};self.rows={};self.undo={};self.redo={};self.grassRows={};self.grassDirty=true;self.grassApplied=false;self.loaded=false;self.locked=lingering;self.disk=nil;self.session=0;self.editEpoch=nil;self.sessionRows=nil;self.sessionGrass=nil;self.lastTick=-1
  end
  -- Old Architect restore is preserved, new scene is separate. Retry only
  -- until old map is ready; malformed/failed scene locks until reload.
@@ -654,24 +693,47 @@ function B:poll()
  if self.session~=w.session or not self.active then
   local resumed=self.session==w.session
   self:stop();self.session=w.session;self.seen=w.seq
-  set("ack",self.seen);set("result",resumed and -1 or 0)
-  if self:start() then set("ready",self.session) end
+  set("reason",resumed and 7 or 0);set("ack",self.seen);set("result",resumed and -1 or 0)
+  if self:start(w.epoch) then self:beginEdit(w.epoch);set("ready",self.session) end
   return
  end
  if not A:isBuilding() then self:stop();return end
+ self:beginEdit(w.epoch)
  self.panel=w.panel==1;self.grassMode=w.grass==1;self.action=w.action or 0
  if self.waitRemoval then
   if next(self.retiring) then return end
-  if self.waitRemoval==w.seq then set("result",1);set("ack",self.waitRemoval) end
+  if self.waitRemoval==w.seq then set("reason",0);set("result",1);set("ack",self.waitRemoval) end
   self.waitRemoval=nil
+ end
+ if self.cancelJob then
+  local job=self.cancelJob
+  if job.seq~=w.seq or job.epoch~=w.epoch then self:stop();return end
+  local ok,res=pcall(self.cancelEdit,self,job.epoch)
+  if ok and res==nil then return end -- next owned assembly after native removal
+  self.cancelJob=nil
+  if not ok then self.locked=true;log("SESSION rollback exception: "..tostring(res)) end
+  set("reason",ok and res and 0 or 9);set("result",ok and res and 1 or -1);set("ack",job.seq)
+  return
  end
  if w.seq>self.seen then
   self.seen=w.seq
+  if w.op==20 then self.cancelJob={seq=w.seq,epoch=w.epoch};return end
+  self.note=nil
   local ok,res=pcall(self.command,self,w)
   if not ok then self.locked=true;log("COMMAND exception: "..tostring(res)) end
-  log("CMD session="..w.session.." seq="..w.seq.." op="..w.op.." result="..tostring(ok and res))
+  local reason=0;local detail=self.note or "condition refused"
+  if not ok then reason=8
+  elseif not res then
+   if detail:find("History empty",1,true) then reason=1
+   elseif detail:find("SAVE",1,true) or detail:find("save",1,true) or detail:find("profile",1,true) then reason=3
+   elseif detail:find("Target changed",1,true) or detail:find("Aim at",1,true) then reason=4
+   elseif detail:find("limit",1,true) or detail:find("budget",1,true) or detail:find("capacity",1,true) then reason=5
+   elseif w.valid~=1 and (w.op==1 or w.op==8 or w.op==9 or w.op==18 or w.op==19) then reason=2
+   else reason=9 end
+  end
+  log("CMD session="..w.session.." seq="..w.seq.." op="..w.op.." result="..(ok and res and "1" or "-1").." reason="..reason.." detail="..detail)
   if ok and res and next(self.retiring) then self.waitRemoval=self.seen;return end
-  set("result",ok and res and 1 or -1);set("ack",self.seen)
+  set("reason",reason);set("result",ok and res and 1 or -1);set("ack",self.seen)
   if self.locked then return end
  end
  local hide=self.panel or self.grassMode or self.action>0
@@ -716,7 +778,7 @@ function A:OnGameplayStarted(...)
  local lingering=false
  for _,r in ipairs(B.rows) do for id,e in pairs(r.owned or {}) do if System.GetEntity(id)==e then pcall(System.RemoveEntity,id);if System.GetEntity(id)==e then lingering=true end end end end
  -- Never remove reused IDs from a prior world.
- B.retiring={};B.rows={};B.undo={};B.redo={};B.grassRows={};B.grassDirty=true;B.grassApplied=false;B.loaded=false;B.locked=lingering;B.disk=nil;B.session=0;B.lastTick=-1;B.quiet=0
+ B.retiring={};B.rows={};B.undo={};B.redo={};B.grassRows={};B.grassDirty=true;B.grassApplied=false;B.loaded=false;B.locked=lingering;B.disk=nil;B.session=0;B.editEpoch=nil;B.sessionRows=nil;B.sessionGrass=nil;B.lastTick=-1;B.quiet=0
  return oldGameplay(self,...)
 end
 -- Ensure registration uses overridden method (existing listener uses method name).

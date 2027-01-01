@@ -209,7 +209,7 @@ static bool mask_surface(Runtime&rt,const Layout&l,int key,brush::SectorHeights&
  rt.locate(l,key/64,key%64,p2,n2)&&p==p2&&at::same_node(n,n2)&&rt.current(live)&&same(l,live);
 }
 
-static void publish(const brush::Editor&ed,const brush::Result&r,const Layout&l){
+static void publish(const brush::Editor&ed,const brush::Result&r,const Layout&l,Time settle=150){
  if(!installed||r.status!=brush::Status::Ok)return;
  std::lock_guard<std::mutex> lock(mutex);
  if(world.terrain&&!same(world,l))reset_locked();
@@ -230,7 +230,7 @@ static void publish(const brush::Editor&ed,const brush::Result&r,const Layout&l)
    const float changed=ss.base+float(ss.expected[at]>>20)*ss.step;
    low=std::min(low,std::min(original,changed));high=std::max(high,std::max(original,changed));
   }
-  queue.publish(k,rev,now,low,high);
+  queue.publish(k,rev,now,low,high,settle);
  }
  tickets.prune(queue);
  journalActive=true;sync_pending();++counts.published;
@@ -376,7 +376,7 @@ static bool install(FILE*f,uintptr_t b){
  maskSupported=installed&&mask_anchors(b);
  fprintf(f,"GRASS mask scale/asset anchors=%s (only decoded allowlisted instances)\n",maskSupported?"PASS":"FAIL");
  fprintf(f,"MERGED stream hook=%s (local native unload + pre-publication Z correction)\n",installed?"PASS":"FAIL");
- fprintf(f,"MERGED R4 render-job fence=%s (one +270 wait after 120ms; slow wait disables acceleration)\n",accelerate?"PASS":"disabled");
+ fprintf(f,"MERGED Rev5 render-job fence=%s (disabled by default; opt-in only; slow wait disables acceleration)\n",accelerate?"PASS":"disabled");
  return installed;
 }
 // The caller is the verified main render return site. No worker job is

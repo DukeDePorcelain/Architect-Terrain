@@ -1,7 +1,7 @@
-# Publishes this source tree to branch architect-terrain-alpha18-rev4. main is not touched.
+# Publishes this source tree to branch architect-terrain-alpha18-rev5. main is not touched.
 param(
   [string]$Repo = 'C:\Users\User\OneDrive\Desktop\Architect-Terrain',
-  [string]$Branch = 'architect-terrain-alpha18-rev4'
+  [string]$Branch = 'architect-terrain-alpha18-rev5'
 )
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
@@ -14,11 +14,11 @@ if ($LASTEXITCODE -eq 0) { Git switch $Branch }
 else {
   & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/$Branch"
   if ($LASTEXITCODE -eq 0) { Git switch --track "origin/$Branch" } else {
-    & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/architect-terrain-alpha18-rev3"
-    if ($LASTEXITCODE -eq 0) { Git switch -c $Branch origin/architect-terrain-alpha18-rev3 } else { throw "Rev3 remote branch missing. Publish the confirmed Rev3 baseline first." }
+    & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/architect-terrain-alpha18-rev4"
+    if ($LASTEXITCODE -eq 0) { Git switch -c $Branch origin/architect-terrain-alpha18-rev4 } else { throw "Rev4 remote branch missing. Publish the confirmed Rev4 baseline first." }
   }
 }
-$items = 'alpha18','labstream','scripts','.github\workflows\alpha18-rev4.yml','README_ALPHA18_REV4_RU.txt','BASELINE_ALPHA18_REV3_SHA256.txt','BASELINE_REV4_RU.txt','BASELINE_REV4_SHA256.txt','BASELINE_ALPHA15_RU.txt','BASELINE_ALPHA15_SHA256.txt','BASELINE_ALPHA16_RU.txt','BASELINE_ALPHA16_SHA256.txt','BASELINE_ALPHA17_RU.txt','BASELINE_ALPHA17_SHA256.txt','construction','BASELINE_ALPHA18_RU.txt','BASELINE_ALPHA18_SHA256.txt'
+$items = 'alpha18','labstream','scripts','.github\workflows\alpha18-rev5.yml','README_ALPHA18_REV5_RU.txt','REV5_EVIDENCE_RU.txt','REV5_CHECKLIST_RU.txt','BASELINE_ALPHA18_REV3_SHA256.txt','BASELINE_REV5_RU.txt','BASELINE_REV5_SHA256.txt','BASELINE_REV4_RU.txt','BASELINE_REV4_SHA256.txt','BASELINE_ALPHA15_RU.txt','BASELINE_ALPHA15_SHA256.txt','BASELINE_ALPHA16_RU.txt','BASELINE_ALPHA16_SHA256.txt','BASELINE_ALPHA17_RU.txt','BASELINE_ALPHA17_SHA256.txt','construction','BASELINE_ALPHA18_RU.txt','BASELINE_ALPHA18_SHA256.txt'
 foreach ($item in $items) {
   $from = Join-Path $source $item
   $to = Join-Path $Repo $item
@@ -30,6 +30,6 @@ foreach ($item in $items) {
 }
 Git add -- @items
 & git.exe -C $Repo diff --cached --quiet
-if ($LASTEXITCODE -ne 0) { Git commit -m 'Architect Terrain Alpha18 Rev4: automatic vegetation masks and stream refresh' }
+if ($LASTEXITCODE -ne 0) { Git commit -m 'Architect Terrain Alpha18 Rev5: final polish, session rollback and bounded refresh' }
 Git push -u origin $Branch
 Write-Host "Pushed. Actions: https://github.com/DukeDePorcelain/Architect-Terrain/actions"

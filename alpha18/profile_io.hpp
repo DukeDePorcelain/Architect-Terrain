@@ -125,13 +125,21 @@ public:
   if(!directory(root)||!directory(folder)||!acquire(folder/"session.lock"))return false;
   const auto k=kind(primary);
   if(k==PathKind::Missing){
-   if(kind(backup)!=PathKind::Missing)return false;
+   if(kind(backup)!=PathKind::Missing||kind(folder/"terrain.atp.session.bak")!=PathKind::Missing)return false;
    Profile p;p.name=name;out=std::move(p);
   }else if(k==PathKind::File){
    if(!read_bytes(primary,committed)||!decode(committed,name,out)||out.generation==UINT64_MAX)return false;
    existed=true;
   }else return false;
   ownedName=name;lastGeneration=out.generation;opened=true;return true;
+ }
+ // One durable pre-editor checkpoint, independent of the rolling .bak.
+ // Never create a phantom primary on an unused profile.
+ bool checkpoint(const Profile&p){
+  if(!opened||p.name!=ownedName||p.generation!=lastGeneration||kind(root)!=PathKind::Directory||kind(folder)!=PathKind::Directory)return false;
+  if(!existed)return p.sectors.empty()&&kind(primary)==PathKind::Missing&&kind(backup)==PathKind::Missing;
+  Bytes current;if(!read_bytes(primary,current)||current!=committed||encode(p)!=committed)return false;
+  return publish(folder/"terrain.atp.session.bak",committed);
  }
  bool save(Profile&p){
   if(!opened||p.name!=ownedName||p.generation!=lastGeneration||kind(root)!=PathKind::Directory||kind(folder)!=PathKind::Directory||p.generation==UINT64_MAX)return false;

@@ -26,6 +26,7 @@ static Find find_fn=nullptr;static Register register_fn=nullptr;
 static uintptr_t console=0,base=0;
 static uint64_t last=0;
 static int ticks=0;
+static std::array<int,Count> sentValues{};bool sentValid=false;
 static std::array<uintptr_t,Count> objects{};
 static bool anchors_ok(uintptr_t b){
  for(auto& a:anchors)if(!match(b+a.rva,a.hex))return false;
@@ -36,10 +37,10 @@ static bool anchors_ok(uintptr_t b){
 }
 static void init(uintptr_t b){std::lock_guard<std::mutex> l(mutex);base=b;supported=anchors_ok(b);if(supported){find_fn=reinterpret_cast<Find>(base+0x9df788);register_fn=reinterpret_cast<Register>(base+0xb9baa4);}}
 static bool wanted(){return needsTick.load();}
-static bool begin(uint64_t now){
+static bool begin(uint64_t now,int epoch=0){
  std::lock_guard<std::mutex> l(mutex);
  if(!supported||failed)return false;
- channel.start(now);target={};needsTick=true;return true;
+ channel.start(now);target={};target.epoch=epoch;needsTick=true;return true;
 }
 static void stop(){std::lock_guard<std::mutex> l(mutex);channel.stop();target={};}
 struct Status{bool supported,ready,busy,fault;int result,session,sequence;Completion completed;};
@@ -58,14 +59,14 @@ static void main_tick(){
  if(!l)return;
  if(!supported||failed||(!channel.active()&&!registered)){needsTick=false;return;}
  auto now=GetTickCount64();
- if(now>=last&&now-last<25)return;
+ if(now>=last&&now-last<50)return;
  last=now;
  uintptr_t sys=0,env=0,c=0,vt=0;int state=-1;
  if(!system_read(base,sys,state)||!get(sys+0x20,env)||!env||!get(env+0xa8,c)||!c||!get(c,vt)||vt!=base+0x3dce830||!anchors_ok(base)){
   // Don't dereference a vanished console. Lua heartbeat closes the ghost.
   channel.stop();registered=false;console=0;objects={};needsTick=false;return;
  }
- if(console!=c){registered=false;objects={};console=c;}
+ if(console!=c){registered=false;objects={};console=c;sentValid=false;}
  auto find=find_fn;auto reg=register_fn;
  if(!registered){
   if(!channel.active()||state!=13)return;
@@ -79,7 +80,7 @@ static void main_tick(){
    if(!valid_object(v)||find(c,names[i])!=v){failed=true;channel.stop();return;}
    objects[i]=v;
   }
-  registered=true;store(Active,0);store(Ready,0);store(Ack,0);
+  registered=true;sentValid=false;store(Active,0);store(Ready,0);store(Ack,0);store(Reason,0);
  }
  // Verify console membership and live object type before any read/write.
  for(int i=0;i<Count;i++)if(find(c,names[i])!=objects[i]||!valid_object(objects[i])){
@@ -87,14 +88,15 @@ static void main_tick(){
  }
  bool capture=state==13&&freecam::active.load()&&freecam::lease()&&
    now>=freecam::lastApplied.load()&&now-freecam::lastApplied.load()<500;
- if(!capture||!channel.live(now)){store(Active,0);channel.stop();needsTick=false;return;}
- int ready=0,ack=0,result=0;if(!load(Ready,ready)||!load(Ack,ack)||!load(Result,result)){store(Active,0);channel.stop();return;}
- channel.observe(ready,ack,result,now);
- if(ticks>=1000000000)ticks=0;
+ if(!capture||!channel.live(now)){sentValid=false;store(Active,0);channel.stop();needsTick=false;return;}
+ int ready=0,ack=0,result=0,reason=0;if(!load(Ready,ready)||!load(Ack,ack)||!load(Result,result)||!load(Reason,reason)){store(Active,0);channel.stop();return;}
+ channel.observe(ready,ack,result,now,reason);
+ if(ticks>=16000000)ticks=0;
  auto values=channel.wire(target,++ticks,now);
  if(!values[Active]){store(Active,0);needsTick=false;return;}
  // Commit seq after all args and coordinates. Lua timer runs on game main thread.
- for(int i=Session;i<Ack;i++)if(i!=Seq&&i!=Tick)store(static_cast<Field>(i),values[i]);
+ for(int i=Session;i<Ack;i++)if(i!=Seq&&i!=Tick&&(!sentValid||values[i]!=sentValues[i]))store(static_cast<Field>(i),values[i]);
+ sentValues=values;sentValid=true;
  store(Tick,values[Tick]);store(Seq,values[Seq]);store(Active,1);
 }
 static Target make_target(const at::Camera& cam, const at::RayHit& hit,bool aim,bool panel){

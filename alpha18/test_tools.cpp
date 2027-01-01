@@ -180,5 +180,10 @@ int main(){
   auto b=at::overlay_bounds(1920,1080,false,ring,visible,anchors,yes);
   CHECK(b.right>=int(.96*1919)&&b.bottom>=int(.94*1079)&&b.right<=1920&&b.bottom<=1080&&b.top==0);
  }
+ {std::array<at::Screen,at::RingPoints> pts{};std::array<bool,at::RingPoints> visible{};
+  pts[0]={.85,.85};pts[1]={.86,.86};visible[0]=visible[1]=true;
+  auto worldBounds=at::overlay_bounds(1920,1080,true,pts,visible,{}, {},98,false,false);
+  CHECK(worldBounds.width()<=192&&worldBounds.height()<=192&&worldBounds.left>1200);
+ }
  std::puts("PASS Alpha15: mode state, flatten plateau, Gaussian smooth, slope grade, seam/halo, mixed history, rollback, fuzz, HUD");
 }

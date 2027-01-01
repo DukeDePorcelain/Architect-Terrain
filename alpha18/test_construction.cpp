@@ -19,6 +19,7 @@ int main(){
  CHECK(c.wire(b,4,1500)[Active]==0);c.stop();c.start(1600);CHECK(c.session()==2&&!c.ready());
  c.observe(2,0,0,1620);CHECK(c.ready());CHECK(c.send(Delete,0,b,1630));
  CHECK(!c.live(2000));CHECK(c.wire(b,5,2000)[Active]==0);c.stop();CHECK(!c.active());CHECK(c.completion().event==4&&c.completion().result==-3);
+ c.start(3000);c.observe(3,0,0,3100);b.epoch=42;CHECK(c.send(CancelSession,0,b,3120));CHECK(c.wire(b,7,3121)[Epoch]==42);c.pulse(15000);c.observe(3,0,0,15000);CHECK(c.busy());c.observe(3,1,-1,15001,9);CHECK(!c.busy()&&c.completion().reason==9);
  int q=0;CHECK(quantize(1.2345,1000,q)&&q==1235);CHECK(!quantize(std::numeric_limits<double>::quiet_NaN(),1000,q));
  CHECK(!quantize(1e20,1000,q));
  std::puts("PASS: command gate, session, frozen target, ACK, no retries, expiry, finite coordinate encoding");

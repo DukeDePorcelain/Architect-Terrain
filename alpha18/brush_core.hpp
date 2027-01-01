@@ -20,7 +20,7 @@ constexpr uint32_t MaterialMask=0x000fffffu;   // same mask as confirmed Alpha13
 constexpr int World=4096, Side=64, Grid=65;
 constexpr int MinRadius=2, MaxRadius=16;
 constexpr double MinStrength=.05, MaxStrength=1.0;
-constexpr size_t HistoryLimit=256;
+constexpr size_t HistoryLimit=256,HistorySegmentLimit=4096;
 struct View { uintptr_t node=0; Node n{}; Words w{}; };
 struct SectorHeights { float base=0,step=0; Words baseline{},expected{}; };
 struct Edit { int key=0; uint32_t index=0, from=0, to=0; };
@@ -50,7 +50,9 @@ inline bool same_heights(const Words&a,const Words&b){
 class Editor {
  using Tracked=SectorHeights;
  std::map<int,std::unique_ptr<Tracked>> tracked;
- std::vector<Stroke> undoStack,redoStack;
+ struct History : Stroke { unsigned group=0; History(Stroke&& p,unsigned g):Stroke(std::move(p)),group(g){} };
+ std::vector<History> undoStack,redoStack;
+ unsigned group=0,serial=0;bool lostHistory=false;
  unsigned purgedCount=0;
  bool lockedFlag=false;
  ViewGuard editGuard{};
@@ -59,19 +61,25 @@ class Editor {
   // Persistence must never leave half a cross-seam history transaction.
   if(editGuard){
    bool hit=false;for(auto*stack:{&undoStack,&redoStack})for(auto&s:*stack)for(auto&e:s)if(e.key==key)hit=true;
-   if(hit){for(auto*stack:{&undoStack,&redoStack}){for(auto&s:*stack)purgedCount+=unsigned(s.size());stack->clear();}}
+   if(hit){lostHistory=true;for(auto*stack:{&undoStack,&redoStack}){for(auto&s:*stack)purgedCount+=unsigned(s.size());stack->clear();}}
    return;
   }
   for(auto*stack:{&undoStack,&redoStack}){
    for(auto&s:*stack){
     auto it=std::remove_if(s.begin(),s.end(),[&](const Edit&e){return e.key==key;});
-    purgedCount+=unsigned(s.end()-it);s.erase(it,s.end());
+    if(it!=s.end())lostHistory=true;purgedCount+=unsigned(s.end()-it);s.erase(it,s.end());
    }
-   stack->erase(std::remove_if(stack->begin(),stack->end(),[](const Stroke&s){return s.empty();}),stack->end());
+   stack->erase(std::remove_if(stack->begin(),stack->end(),[](const History&s){return s.empty();}),stack->end());
   }
  }
 public:
- void reset(){tracked.clear();undoStack.clear();redoStack.clear();purgedCount=0;lockedFlag=false;}
+ void clear_history(){undoStack.clear();redoStack.clear();purgedCount=0;group=serial=0;lostHistory=false;}
+ void reset(){tracked.clear();clear_history();lockedFlag=false;}
+ void begin_stroke(){if(!group)group=++serial;}
+ void end_stroke(){group=0;}
+ bool history_complete()const{return !lostHistory;}
+ unsigned undo_group()const{return undoStack.empty()?0:undoStack.back().group;}
+ unsigned redo_group()const{return redoStack.empty()?0:redoStack.back().group;}
  bool locked()const{return lockedFlag;}
  void set_edit_guard(ViewGuard g){editGuard=std::move(g);}
  bool sector_heights(int key,SectorHeights&out)const{auto it=tracked.find(key);if(it==tracked.end())return false;out=*it->second;return true;}
@@ -218,6 +226,7 @@ public:
   Result r;purgedCount=0;
   auto refuse=[&](Status s,const char*why){r.status=s;r.why=why;r.purged=purgedCount;return r;};
   if(lockedFlag)return refuse(Status::Locked,"editor locked");
+  if(group&&undoStack.size()>=HistorySegmentLimit&&undoStack.front().group==group)return refuse(Status::Refused,"long stroke limit - release mouse");
   if(cx<0||cy<0||cx>World||cy>World||radius<MinRadius||radius>MaxRadius||
      !valid_mode(tool.mode)||!std::isfinite(tool.strength)||tool.strength<MinStrength-1e-9||tool.strength>MaxStrength+1e-9)
    return refuse(Status::Refused,"bad brush");
@@ -285,8 +294,14 @@ public:
   r.status=commit(io,views,s,r,refresh);r.purged=purgedCount;
   r.why=r.status==Status::Ok?"ok":r.status==Status::Conflict?"sector changed":r.status==Status::Failed?"write failed, restored":r.status==Status::RefreshRefused?"refresh preflight refused, heights restored":"write/verify failed";
   if(r.status==Status::Ok){
-   redoStack.clear();undoStack.push_back(std::move(s));
-   if(undoStack.size()>HistoryLimit)undoStack.erase(undoStack.begin());
+   redoStack.clear();undoStack.emplace_back(std::move(s),group?group:++serial);
+   size_t groups=0;unsigned last=0;
+   for(auto&entry:undoStack)if(entry.group!=last){last=entry.group;++groups;}
+   while(groups>HistoryLimit||undoStack.size()>HistorySegmentLimit){
+    lostHistory=true;auto first=undoStack.front().group;
+    auto stop=std::find_if(undoStack.begin(),undoStack.end(),[&](const History&e){return e.group!=first;});
+    undoStack.erase(undoStack.begin(),stop);--groups;
+   }
   }
   return r;
  }
@@ -348,7 +363,7 @@ public:
  }
 
 private:
- template<class Io> Result step_history(Io&io,std::vector<Stroke>&source,std::vector<Stroke>&target,bool reverse,const Refresh&refresh){
+ template<class Io> Result step_history(Io&io,std::vector<History>&source,std::vector<History>&target,bool reverse,const Refresh&refresh){
   Result r;purgedCount=0;
   auto done=[&](Status s,const char*why){r.status=s;r.why=why;r.purged=purgedCount;return r;};
   if(lockedFlag)return done(Status::Locked,"editor locked");

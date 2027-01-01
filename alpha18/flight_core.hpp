@@ -72,9 +72,10 @@ struct StampGate {
   next=now+350;return true; // bounded, no catch-up burst
  }
 };
+inline at::Vec cursor_ray(const at::Camera& c,double x,double y){auto d=c.forward+c.right*((2*x-1)*c.tanX)+c.up*((1-2*y)*c.tanY);at::normalize(d);return d;}
 struct PanelPoint {
- double x=.5,y=.0;
- void move(double dx,double dy){if(std::isfinite(dx)&&std::isfinite(dy)){x=std::clamp(x+dx/420.,0.,.9999);y=std::clamp(y+dy/120.,0.,.9999);}}
+ double x=.5,y=.5;
+ void move(double dx,double dy,int w=1280,int h=720){if(std::isfinite(dx)&&std::isfinite(dy)&&w>0&&h>0){x=std::clamp(x+dx/w,0.,.9999);y=std::clamp(y+dy/h,0.,.9999);}}
  int tool()const{return std::clamp(int(x*3),0,2)+3*std::clamp(int(y*2),0,1);}
 };
 }

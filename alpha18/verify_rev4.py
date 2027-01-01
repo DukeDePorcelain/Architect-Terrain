@@ -15,7 +15,7 @@ def read_rva(r,n):
     raise ValueError(f'not file-backed: {r:x}')
 s=pathlib.Path(__file__).with_name('merged_sync_win.hpp').read_text()
 matches=re.findall(r'match\(b\+(0x[0-9a-f]+),"([0-9a-f]+)"\)',s)
-assert len(matches)==23, len(matches)
+assert len(matches)==30, len(matches) # Rev4 also includes 7 mask anchors
 for addr,h in matches:
     expected=bytes.fromhex(h)
     assert read_rva(int(addr,16),len(expected))==expected, addr

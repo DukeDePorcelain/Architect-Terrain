@@ -86,7 +86,7 @@ try {
     Copy-Checked $primary $dest
     Write-Host "BACKUP: $dest" -ForegroundColor Green
   } else {
-    if ($BackupFile -cnotmatch '^terrain\.atp\.(bak|backup\.[0-9]{14}\.[0-9a-f]{32})$') { throw 'Use terrain.atp.bak or an exact manual backup filename.' }
+    if ($BackupFile -cnotmatch '^terrain\.atp\.(bak|session\.bak|backup\.[0-9]{14}\.[0-9a-f]{32})$') { throw 'Use terrain.atp.bak, terrain.atp.session.bak or an exact manual backup filename.' }
     $source=Join-Path $folder $BackupFile
     Safe-Path $source
     Check-Header $source

@@ -13,7 +13,7 @@
 #define __declspec(x)
 #endif
 using HWND=void*;using DWORD=uint32_t;
-constexpr int VK_CONTROL=17,VK_MENU=18,VK_SHIFT=16,VK_LBUTTON=1,VK_RIGHT=39,VK_LEFT=37,VK_UP=38,VK_DOWN=40;
+constexpr int VK_CONTROL=17,VK_MENU=18,VK_SHIFT=16,VK_LBUTTON=1,VK_RBUTTON=2,VK_RIGHT=39,VK_LEFT=37,VK_UP=38,VK_DOWN=40;
 constexpr int PAGE_READWRITE=4;
 static uint64_t clockMs=1000;
 static uintptr_t retSite=0;
@@ -84,19 +84,20 @@ int main(){
  event(0x2001,1,1);CHECK(forwarded==1);
  touch_event(input.data(),ev.data(),false);CHECK(touches==1&&touched==0);
  event(0x100,1,1);CHECK(leftButton);event(0x100,2,0);CHECK(!leftButton);
+ keys[VK_RBUTTON]=true;clockMs+=20;set_camera(sys.data(),source);
  event(0x10a,8,50);event(0x10b,8,-20);event(0x108,1,1);
  keys['W']=true;clockMs+=40;set_camera(sys.data(),source);keys['W']=false;
  auto s=status();CHECK(s.active&&s.speed==3&&s.expected.pos.y>1800&&s.expected.forward.x>0);
  CHECK(s.natural.pos.y==1800&&source[7]==1800); // source camera never written
  float actual[29];std::memcpy(actual,sys.data()+0x288,sizeof actual);at::Camera rendered{};
  CHECK(flight::parse_camera(actual,rendered)&&flight::same_pose(rendered,s.expected));
- panel=true;event(0x10a,8,100);clockMs+=20;set_camera(sys.data(),source);auto p=status();CHECK(p.pointer.x>s.pointer.x&&flight::same_pose(s.expected,p.expected));
+ keys[VK_RBUTTON]=false;clockMs+=20;set_camera(sys.data(),source);panel=true;event(0x10a,8,100);event(0x108,1,1);clockMs+=20;set_camera(sys.data(),source);auto p=status();CHECK(p.pointer.x>s.pointer.x&&flight::same_pose(s.expected,p.expected)&&brushDelta==1);
  // focus loss: native messages go through instantly, then next camera callback clears input.
  fg=nullptr;CHECK(!gate(input.data()));event(0x20,1,1);CHECK(forwarded==2);
  set_camera(sys.data(),source);CHECK(!active&&clears==4);stop();
  // No stolen input on stale callback and no stale session after focus regain.
  fg=reinterpret_cast<HWND>(0x1234);clockMs+=50;set_camera(sys.data(),source);
- CHECK(start(fg));set_camera(sys.data(),source);CHECK(active&&clears==6);
+ CHECK(start(fg,true));set_camera(sys.data(),source);CHECK(active&&clears==6&&flight::same_pose(status().expected,p.expected));
  clockMs+=600;CHECK(!gate(input.data()));event(0x20,1,1);CHECK(forwarded==3);
  stop();set_camera(sys.data(),source);CHECK(!active&&clears==8);
  // Foreign return site and thread do not touch camera; unsupported state refuses.
