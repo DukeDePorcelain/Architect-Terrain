@@ -1,0 +1,37 @@
+Alpha18 Rev2 local results (2027-01-01)
+--------------------------------------
+Inputs: original Alpha18 source archive SHA256 in BASELINE_ALPHA18_SHA256.txt,
+WHGame.dll SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2,
+user supplied house CGF and both Alpha18/Height API logs.
+Log audit: 496 Alpha18 lines; 56 successful native executor returns;
+36 profile saves, 109 merged decode callbacks, 107 unloads, 12629 shifted
+instances, 0 badBuffer/stale/expired/refused reports. 98 queued construction
+operations: op 1=5, 2=2, 3=50, 4=5, 5=7, 7=1, 9=28. Old result lines
+were only logged when numeric result changed (two 1, two -1, one 0);
+not a reliable count of successful placements. Second log is Alpha8 read-only
+Height API, not an Alpha18 Lua command log.
+Original user reported 13/13 in-game construction checks passed.
+
+PASS g++ C++17 portable 12 executables:
+test_brush, test_merged, test_refresh_queue, test_tools, test_profile,
+test_flight, test_flight_bridge, test_construction, test_construction_bridge,
+test_grass, test_grass_stream, test_grass_bridge.
+New tests cover actual production native parser function on bounded owned
+synthetic buffers plus actual independent CVar snapshot bridge on fake console;
+ground & eligibility, physical/compound refusal, scale-only writes,
+rotated/moving footprints, duplicate/stale/invalid snapshots, epoch changes,
+manual restore and auto priority, exact restoration of original scale while
+retaining terrain Z edits. The three new executables also PASS UBSan.
+PASS texlua actual shipped Lua backend mock: legacy Alpha18 tests plus
+footprint, brush/restore/Undo/Redo, per-map save/backup/reload/failure,
+snapshot ACK, move/delete updates, profile retained.
+PASS verify_alpha17.py and verify_alpha18.py and verify_alpha18_rev2.py:
+exact DLL hash, original verified anchors, 7 new mask/physics byte anchors,
+scale 1/64, CObjManager/CStatObj RTTI checked offline, path/physics slot,
+native stream slots. No game functions invoked.
+PASS audit_cgf.py: 36 linked proxies, 21 box proxies match deployed geometry,
+one exact floor proxy (310), 15 nonbox proxies remain out of scope.
+labstream, brush_core/tools, profile, flight core/Windows hooks, backend asset
+catalog and existing collision code byte-for-byte unchanged.
+NOT RUN: Windows MSVC build, Windows fake host, PowerShell PAK test, user
+actual game. These are in GitHub Actions / user acceptance checklist.

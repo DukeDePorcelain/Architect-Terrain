@@ -38,7 +38,7 @@ mercenaries={CampHouseWallCollider="crate",HandlePlacementAction=function()end,
  PatrolLocationRouteSet=function() return {key="PatrolRoutesTrosky"} end,
  LoadString=function(self,tag) return store[tag] end,
  SaveString=function(self,tag,value)
-  if failStore and tag=="ArchitectAlpha18_trosecko" then return end
+  if failStore and (tag=="ArchitectAlpha18_trosecko" or tag=="ArchitectAlpha18_trosecko_grass_v1") then return end
   store[tag]=value
  end,
  SpawnHousePart=function(self,path,p,x,y,z,scale,name,ids)
@@ -62,20 +62,58 @@ check(B:start());local i=B.index
 check(A.catalog[i][1]=="house_1s_2r_a")
 check(B:place({x=111,y=120,z=20}));check(rows()==1)
 local first=B.rows[1];local count=num(first.owned);check(#first.hidden>0 and count>20)
+local masks=B:maskSnapshot();check(#masks==1 and masks[1][1]==1 and masks[1][5]==3017 and masks[1][6]==6304)
+check(math.abs(masks[1][2]-111006)<=1 and math.abs(masks[1][3]-120442)<=1)
+-- A native receiver emulator checks actual Lua snapshot fields and ACKs.
+vars.at18g_epoch=11
+local delivered
+local function pump()
+ local stage,rev={},nil
+ for n=1,130 do
+  B:grassPoll()
+  local serial=vars.at18g_serial
+  if serial and vars.at18g_ack~=serial then
+   check(vars.at18g_request_epoch==vars.at18g_epoch)
+   if rev~=vars.at18g_revision then rev=vars.at18g_revision;stage={} end
+   check(vars.at18g_offset==#stage)
+   local count=math.min(4,vars.at18g_total-#stage)
+   for i=1,count do
+    local row={};for j=1,7 do row[j]=vars["at18g_d"..((i-1)*7+j-1)] end
+    check(#row==7);stage[#stage+1]=row
+   end
+   vars.at18g_next=#stage;vars.at18g_result=#stage==vars.at18g_total and 2 or 1;vars.at18g_ack=serial
+   if vars.at18g_result==2 then delivered=stage end
+  end
+  if B.grassApplied and not B.grassTransfer and not B.grassDirty then return end
+ end
+ error("grass transport timeout")
+end
+pump();check(#delivered==1)
+local stroke={valid=1,x=115000,y=120000,z=20000,arg=4,grass=1,panel=0,op=18}
+check(B:command(stroke));pump();check(#delivered==2 and delivered[2][1]==2)
+check(B:history(false));pump();check(#delivered==1)
+check(B:history(true));pump();check(#delivered==2)
+stroke.op=19;check(B:command(stroke));pump();check(#delivered==1 and #B.grassRows==0)
+-- Undo restore, then undo paint, leaving only original house in history.
+check(B:history(false));pump();check(#delivered==2)
+check(B:history(false));pump();check(#delivered==1)
+-- Failing profile write preserves rows.
+failStore=true;stroke.op=18;check(not B:command(stroke));check(#B.grassRows==0);failStore=false
+
 local disk=store[B.tag];check(disk:find("^AT18SC1;"))
 local oldids={};for id in pairs(first.owned) do oldids[#oldids+1]=id end
-check(B:history(false) and rows()==0)
+check(B:history(false) and rows()==0);pump();check(#delivered==0)
 for _,id in ipairs(oldids) do check(entities[id]==nil) end
-check(B:history(true) and rows()==1)
+check(B:history(true) and rows()==1);pump();check(#delivered==1)
 check(B.rows[1].uid==first.uid and num(B.rows[1].owned)==count)
 -- Move selection based on owned ray target, rotating and moving rebuilds colliders.
 aimId=next(B.rows[1].owned)
 check(B:command({op=8,panel=0,px=100000,py=100000,pz=25000,dx=1000000,dy=0,dz=0}))
 check(B:command({op=5,panel=0,arg=1}));check(B:place({x=130,y=125,z=20}))
-check(B.rows[1].x==130 and B.rows[1].a>0)
+check(B.rows[1].x==130 and B.rows[1].a>0);pump();check(#delivered==1 and delivered[1][2]>129000 and delivered[1][7]~=0)
 check(B:history(false) and B.rows[1].x==111);check(B:history(true) and B.rows[1].x==130)
 aimId=next(B.rows[1].owned);check(B:command({op=9,panel=0,px=100000,py=100000,pz=25000,dx=1000000,dy=0,dz=0}))
-check(rows()==0);check(B:history(false) and rows()==1)
+check(rows()==0);pump();check(#delivered==0);check(B:history(false) and rows()==1);pump();check(#delivered==1)
 -- Failure must retain original scene and original on-disk string.
 local saved=store[B.tag];local old=B.rows[1]
 failStore=true;check(not B:commit({{uid=old.uid,i=old.i,x=old.x,y=old.y,z=old.z,a=old.a}},{}))
@@ -90,11 +128,13 @@ B.grid=1;local t=B:target({valid=1,x=151300,y=152700,z=20000})
 check(t.x==151 and t.y==153 and t.z==20);check(not B:target({valid=0}))
 -- Save/reload, no duplicate, original legacy storage unchanged.
 local scene=store[B.tag];check(store["ArchitectAlpha_trosecko"]==nil)
+pump();stroke.op=18;check(B:command(stroke));pump();check(#delivered==2)
+local grassDisk=store[B.grassTag];check(grassDisk:find("^AT18GR1;"))
 for _,r in ipairs(B.rows) do B:remove(r) end
 B:stop();B.rows={};B.loaded=false;B.locked=false;B:load()
-check(B.loaded and rows()==5 and store[B.tag]==scene)
+check(B.loaded and rows()==5 and store[B.tag]==scene);pump();check(#delivered==2 and store[B.grassTag]==grassDisk and #B.grassRows==1)
 -- Capture session/sequence and stale heartbeat gate.
-for _,k in ipairs({"active","session","tick","seq","op","arg","x","y","z","px","py","pz","dx","dy","dz","valid","panel","ack","ready","result"}) do vars["at18_"..k]=0 end
+for _,k in ipairs({"active","session","tick","seq","op","arg","x","y","z","px","py","pz","dx","dy","dz","valid","panel","grass","ack","ready","result"}) do vars["at18_"..k]=0 end
 vars.at18_active=1;vars.at18_session=7;vars.at18_tick=1;vars.at18_seq=4
 B:poll();check(B.active and vars.at18_ready==7 and vars.at18_ack==4)
 vars.at18_op=1;vars.at18_valid=1;vars.at18_x=180000;vars.at18_y=180000;vars.at18_z=20000
@@ -103,4 +143,4 @@ vars.at18_tick=3;B:poll();check(rows()==6)
 for i=1,6 do B:poll() end;check(not B.active and vars.at18_ready==0)
 -- Corrupt scene refuses writes and restore, without deleting saved data.
 B.rows={};B.loaded=false;B.locked=false;store[B.tag]="AT18SC1;bad";B:load();check(B.locked and not B.loaded and store[B.tag]=="AT18SC1;bad")
-print("PASS: actual 1.4 Lua backend, house proxy count="..count..", placement/move/delete, grouped fence undo/redo, save backup/rollback, grid/search, replay, session ACK/dedup/expiry, corruption")
+print("PASS: actual 1.4 Lua backend, house proxy count="..count..", placement/move/delete, grouped fence undo/redo, save backup/rollback, grid/search, replay, session ACK/dedup/expiry, corruption; grass footprint, brush/restore history, native snapshot ACK, profile failure/reload")

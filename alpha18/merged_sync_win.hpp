@@ -1,6 +1,7 @@
 #pragma once
 #include "merged_core.hpp"
 #include "refresh_queue.hpp"
+#include "grass_core.hpp"
 #include <atomic>
 #include <tuple>
 // Merged vegetation: native stream parser completes before state 5 is published.
@@ -17,6 +18,51 @@ static Callback original=nullptr;
 static std::atomic<bool> installed{false};
 static std::mutex mutex;
 static Layout world{};
+static grass::Cells exclusions;
+static std::set<int> maskTouched;
+static std::atomic<bool> maskSupported{false};
+static std::atomic<unsigned> worldSerial{0};
+static std::atomic<unsigned> maskCommits{0},maskChanged{0},maskHidden{0},maskGroups{0},maskUnknown{0},maskRefused{0};
+static int scanCursor=-1;
+static std::set<std::string> sampledNames;
+static std::vector<std::string> newNames;
+// Independently qualified vegetation asset table, distinct from node manager.
+static bool mask_anchors(uintptr_t b){
+ uintptr_t f=0,phys=0;uint32_t scale=0;
+ return match(b+0x76ef3a,"4869d0a0010000488b059061d204488b4810488b3c0a")&&
+ match(b+0x34da2a9,"488943188b4e1c894b4c")&&
+ match(b+0x1a81a30,"488b81a0000000c3")&&get(b+0x3a2e888+41*8,f)&&f==b+0x1a81a30&&
+ match(b+0xcfe016,"418a4506488b0c3b88440a0c488b0c3b8a440a0c88440a0e")&&
+ match(b+0x34e82e2,"0fb6470c488d8dd0040000488bd7660f6ec00f5bc0f30f5905e510bb00")&&
+ get(b+0x40993e4,scale)&&scale==0x3c800000&&
+ get(b+0x3a2e888+69*8,phys)&&phys==b+0x4aa9a4&&
+ match(b+0x4aa9ee,"f68178010000204c8be1895424540f85")&&
+ match(b+0x4aaa16,"4d8db42428010000897c245c498b5e08448bef492b1e0f57ff48c1fb04");
+}
+static bool eligible_group(uintptr_t header){
+ uintptr_t mgr=0,vt=0,first=0,last=0,obj=0,path=0,first2=0,last2=0,physFirst=0,physLast=0,obj2=0;int kind=-1,kind2=-1;uint32_t flags=0;
+ if(!get(base+0x54950d8,mgr)||!mgr||!get(mgr,vt)||vt!=base+0x40293c0||
+    !get(mgr+0x10,first)||!get(mgr+0x18,last)||last<first||!first||(last-first)%416||
+    (last-first)/416>65536||!get(header+0x4c,kind)||kind<0||size_t(kind)>=(last-first)/416||
+    !get(first+size_t(kind)*416,obj)||!obj||!get(obj,vt)||vt!=base+0x3a2e888||
+    !get(obj+0xa0,path)||!path)return false;
+ std::string name;name.reserve(160);
+ for(size_t i=0;i<512;i++){char ch=0;if(!get(path+i,ch))return false;if(!ch)break;
+  if(i==511||static_cast<unsigned char>(ch)<32||static_cast<unsigned char>(ch)>126)return false;
+  name+=ch=='\\'?'/':ch>='A'&&ch<='Z'?char(ch+32):ch;
+ }
+ if(!get(mgr+0x10,first2)||!get(mgr+0x18,last2)||first2!=first||last2!=last||
+    !get(header+0x4c,kind2)||kind2!=kind||!get(first+size_t(kind)*416,obj2)||obj2!=obj)return false;
+ const bool candidate=grass::eligible(name);
+ // Physicalize slot 69 walks +128/+130 (16-byte entries) or the compound
+ // branch selected by bit 0x20 at +178. Do not hide potential colliders.
+ const bool nonphysical=get(obj+0x128,physFirst)&&get(obj+0x130,physLast)&&physFirst==physLast&&
+   get(obj+0x178,flags)&&!(flags&0x20);
+ const bool allow=candidate&&nonphysical;
+ if(sampledNames.size()<24&&sampledNames.insert(name).second)
+  newNames.push_back(std::string(allow?"eligible ":candidate?"physical/compound refused ":"other ")+name);
+ return allow;
+}
 static std::map<int,std::shared_ptr<const brush::SectorHeights>> sectors;
 using namespace refresh_queue;
 static Queue queue;
@@ -129,10 +175,40 @@ static bool live_sector(Runtime&rt,const Layout&l,int key,const brush::SectorHei
   rt.current(live)&&same(l,live);
 }
 static void reset_locked(){
- world={};sectors.clear();queue.clear();tickets.clear();sync_pending();journalActive=false;++counts.reset;
+ world={};sectors.clear();exclusions.clear();maskTouched.clear();queue.clear();tickets.clear();scanCursor=-1;sync_pending();journalActive=false;++counts.reset;++worldSerial;
 }
 static void reset(){std::lock_guard<std::mutex> l(mutex);if(world.terrain)reset_locked();}
 static bool wanted(){return pending.load(std::memory_order_relaxed);}
+// Native render thread only. Snapshot publication is atomic under the same
+// mutex as the stream parser; dirty cells include removed footprints.
+static bool set_masks(const Layout&l,const std::vector<grass::Wire>&rows){
+ if(!installed||!maskSupported||rows.size()>grass::MaxMasks)return false;
+ for(auto&w:rows)if(!grass::valid(w))return false;
+ auto next=grass::index(rows);
+ std::lock_guard<std::mutex> lock(mutex);
+ if(world.terrain&&!same(world,l))reset_locked();
+ world=l;
+ auto delta=grass::changed(exclusions,next);
+ if(delta.empty())return true;
+ const auto rev=queue.begin(),now=GetTickCount64();
+ for(int k:delta){
+  maskTouched.insert(k);
+  // A mask is horizontal, with per-instance ground validation. Refresh all
+  // vertical cells at that XY, including original cells after terrain edits.
+  queue.publish(k,rev,now,-10000,10000);
+  queue.cells[k].deadline=now+60000;
+ }
+ exclusions=std::move(next);tickets.prune(queue);
+ journalActive=true;sync_pending();++maskCommits;maskChanged+=unsigned(delta.size());return true;
+}
+static bool mask_surface(Runtime&rt,const Layout&l,int key,brush::SectorHeights&s){
+ Layout live{};uintptr_t p=0,p2=0;Node n{},n2{};
+ if(!rt.current(live)||!same(l,live)||!rt.locate(l,key/64,key%64,p,n)||n.size!=65||n.lod!=0||!node_shape(n,l))return false;
+ s.base=n.base;s.step=n.step;
+ return rt.copy(n.samples,s.baseline.data(),at::Words)&&rt.copy(n.samples,s.expected.data(),at::Words)&&s.baseline==s.expected&&
+ rt.locate(l,key/64,key%64,p2,n2)&&p==p2&&at::same_node(n,n2)&&rt.current(live)&&same(l,live);
+}
+
 static void publish(const brush::Editor&ed,const brush::Result&r,const Layout&l){
  if(!installed||r.status!=brush::Status::Ok)return;
  std::lock_guard<std::mutex> lock(mutex);
@@ -155,7 +231,7 @@ static void after_parse(uintptr_t p,const Box*before=nullptr,uintptr_t groupBefo
  if(!node_read(p,b,key,st,groups,n)||st!=4)return;
  std::lock_guard<std::mutex> lock(mutex);
  const auto it=queue.cells.find(key);const auto sec=sectors.find(sector(key));
- if(!world.terrain||it==queue.cells.end()||sec==sectors.end())return;
+ if(!world.terrain||it==queue.cells.end()||(sec==sectors.end()&&!maskTouched.count(key)))return;
  ++counts.callbacks;
  const auto rev=it->second.rev;
  const Identity id{p,groups,key,b.lo[2],n};
@@ -163,10 +239,16 @@ static void after_parse(uintptr_t p,const Box*before=nullptr,uintptr_t groupBefo
  // receive the latest absolute terrain delta, even after the active queue ended.
  tickets.parse_start(id,rev,GetTickCount64());
  if(before&&(std::memcmp(before,&b,sizeof b)||groupBefore!=groups||countBefore!=n)){++counts.stale;return;}
- Runtime rt{};rt.base=base;const auto&s=*sec->second;
- if(!live_sector(rt,world,sector(key),s)){++counts.stale;return;}
+ Runtime rt{};rt.base=base; Layout live{};
+ if(!rt.current(live)||!same(live,world)){++counts.stale;return;}
+ const bool terrainEdited=sec!=sectors.end();
+ std::vector<grass::Mask> masks;
+ auto mi=exclusions.find(key);if(mi!=exclusions.end())for(const auto&w:mi->second)masks.emplace_back(w);
+ auto scratch=std::make_unique<brush::SectorHeights>();
+ const auto&s=terrainEdited?*sec->second:*scratch;
+ if(terrainEdited?!live_sector(rt,world,sector(key),s):(!masks.empty()&&!mask_surface(rt,world,sector(key),*scratch))){++counts.stale;return;}
  // All groups preflighted before editing, with owned freshly decoded buffers.
- struct Batch {uintptr_t group,addr;std::vector<Packed> data;std::vector<std::pair<size_t,uint16_t>> edits;};
+ struct Batch {uintptr_t group,addr;std::vector<Packed> data;std::vector<std::pair<size_t,uint16_t>> edits;std::vector<size_t> hide;};
  std::vector<Batch> batches;
  size_t total=0;unsigned ground=0,cross=0;
  for(uint32_t i=0;i<n;i++){
@@ -180,10 +262,20 @@ static void after_parse(uintptr_t p,const Box*before=nullptr,uintptr_t groupBefo
   for(const auto&prev:batches)if(intersects(g.data,size_t(g.count)*16,prev.addr,prev.data.size()*16)){
    ++counts.badBuffer;return;
   }
-  Batch batch{groups+i*0x80,g.data,std::vector<Packed>(g.count),{}};
+  Batch batch{groups+i*0x80,g.data,std::vector<Packed>(g.count),{}, {}};
   if(!read(g.data,batch.data.data(),g.count*16)){++counts.badBuffer;return;}
+  const bool maskGroup=!masks.empty()&&maskSupported&&eligible_group(batch.group);
+  if(!masks.empty()){if(maskGroup)++maskGroups;else ++maskUnknown;}
   for(size_t j=0;j<batch.data.size();j++){
-   uint16_t z=0;auto mode=shift(batch.data[j],b,s,key,z);
+   const auto&v=batch.data[j];
+   uint16_t z=v.z;auto mode=terrainEdited?shift(v,b,s,key,z):Shift::Unchanged;
+   if(maskGroup){
+    const int sk=sector(key);const double x=b.lo[0]+v.x/Units,y=b.lo[1]+v.y/Units,originalZ=b.lo[2]+v.z/Units;
+    const double root=sample(s.baseline,s.base,s.step,x-(sk/64)*64,y-(sk%64)*64);
+    const double dz=sample(s.expected,s.base,s.step,x-(sk/64)*64,y-(sk%64)*64)-root;
+    if(std::isfinite(root)&&std::abs(originalZ-root)<=1.25&&grass::hidden(masks,x,y,originalZ+dz))
+     batch.hide.push_back(j);
+   }
    if(mode==Shift::Moved)batch.edits.emplace_back(j,z);
    else if(mode==Shift::OutsideCell)++cross;
    else if(mode==Shift::NotGround)++ground;
@@ -192,23 +284,33 @@ static void after_parse(uintptr_t p,const Box*before=nullptr,uintptr_t groupBefo
  }
  Box b2{};int key2=-1;uint32_t st2=0,n2=0;uintptr_t groups2=0;
  if(!node_read(p,b2,key2,st2,groups2,n2)||st2!=4||key2!=key||groups2!=groups||n2!=n||
-    std::memcmp(&b,&b2,sizeof b)||!live_sector(rt,world,sector(key),s)){
+    std::memcmp(&b,&b2,sizeof b)||!rt.current(live)||!same(live,world)||(terrainEdited&&!live_sector(rt,world,sector(key),s))){
   ++counts.stale;return;
  }
  // Check ownership and exact data after planning, before any write.
  for(const auto&batch:batches){
   std::vector<Packed> again(batch.data.size());
-  Group g{};if(!group_read(batch.group,g)||g.data!=batch.addr||g.count!=again.size()||(g.flags&1)||
+  Group g{};if((!batch.hide.empty()&&!eligible_group(batch.group))||!group_read(batch.group,g)||g.data!=batch.addr||g.count!=again.size()||(g.flags&1)||
      !writable(batch.addr,again.size()*16)||!read(batch.addr,again.data(),again.size()*16)||
      std::memcmp(again.data(),batch.data.data(),again.size()*16)){++counts.badBuffer;return;}
  }
+ if(!terrainEdited&&!masks.empty()){
+  auto again=std::make_unique<brush::SectorHeights>();
+  if(!mask_surface(rt,world,sector(key),*again)||again->base!=s.base||again->step!=s.step||again->baseline!=s.baseline){++counts.stale;return;}
+ }
  // Original parser has returned; the stream callback has not returned to engine,
- // so state 5 / listener publication has not yet happened. Only uint16 Z is written.
+ // so state 5 / listener publication has not yet happened. Only packed Z and qualified scale bytes are written.
  unsigned moved=0;
  for(const auto&batch:batches)for(auto [index,z]:batch.edits){
   auto* dst=reinterpret_cast<uint16_t*>(batch.addr+index*16+4);
   *dst=z;++moved;
  }
+ unsigned hidden=0;
+ for(const auto&batch:batches)for(auto index:batch.hide){
+  auto* dst=reinterpret_cast<unsigned char*>(batch.addr+index*16);
+  dst[12]=0;dst[14]=0;++hidden;
+ }
+ maskHidden+=hidden;
  counts.shifted+=moved;counts.offGround+=ground;counts.crossCell+=cross;
  const auto ended=GetTickCount64();
  max_counter(counts.unloadToParseMaxMs,tickets.parse_success(id,rev,ended));
@@ -243,6 +345,8 @@ static bool install(FILE*f,uintptr_t b){
  auto previous=InterlockedCompareExchangePointer(slot,reinterpret_cast<void*>(&stream),reinterpret_cast<void*>(cb));
  const bool protection=VirtualProtect(const_cast<void**>(slot),8,old,&tmp)!=0;
  installed=previous==reinterpret_cast<void*>(cb)&&protection;
+ maskSupported=installed&&mask_anchors(b);
+ fprintf(f,"GRASS mask scale/asset anchors=%s (only decoded allowlisted instances)\n",maskSupported?"PASS":"FAIL");
  fprintf(f,"MERGED stream hook=%s (local native unload + pre-publication Z correction)\n",installed?"PASS":"FAIL");
  fprintf(f,"MERGED R4 render-job fence=%s (one +270 wait after 120ms; slow wait disables acceleration)\n",accelerate?"PASS":"disabled");
  return installed;
@@ -272,8 +376,13 @@ static void tick(uintptr_t cv){
   std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);if(!lock)return;
   if(!same(world,live)){reset_locked();return;}
   counts.expired+=queue.expire(now);sync_pending();
-  due=queue.due(now);
-  if(due.empty())return;
+  auto all=queue.due(now);
+  if(all.empty())return;
+  // Fair bounded scan on a large initial world snapshot.
+  auto pos=all.upper_bound(scanCursor);
+  for(size_t i=0;i<std::min<size_t>(48,all.size());++i){
+   if(pos==all.end())pos=all.begin();scanCursor=pos->first;due.insert(*pos++);
+  }
  }
  if(!get(cv+0x770,merged)||merged<=0||!get(base+ManagerGlobal,mgr)||!mgr||
     !get(mgr,vt)||vt!=base+ManagerVT||!manager_idle(mgr)){++counts.managerBusy;return;}
@@ -340,12 +449,15 @@ static void tick(uintptr_t cv){
   if(!native_groups_ready(groups,nGroups)){++counts.groupBusy;scan.inactive=true;continue;}
   // Never unload a node merely to discover that the terrain journal is stale.
   const int sk=sector(key);
+  bool maskCell=false;
   auto test=liveSectors.find(sk);
   if(test==liveSectors.end()){
    std::shared_ptr<const brush::SectorHeights> ss;
    {std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);if(!lock)return;
-    auto sec=sectors.find(sk);if(sec!=sectors.end())ss=sec->second;}
-   test=liveSectors.emplace(sk,ss&&live_sector(rt,live,sk,*ss)).first;
+    auto sec=sectors.find(sk);if(sec!=sectors.end())ss=sec->second;
+    maskCell=maskTouched.count(key)!=0;}
+   // No terrain edit journal is required for a pure vegetation refresh.
+   test=liveSectors.emplace(sk,ss?live_sector(rt,live,sk,*ss):maskCell).first;
   }
   if(!test->second){++counts.stale;scan.inactive=true;continue;}
   auto j0=job_state(p+0x270),j1=job_state(p+0x278),j2=job_state(p+0x280);
@@ -408,7 +520,15 @@ static void tick(uintptr_t cv){
     if(state==Scan::Complete)++counts.complete;else ++counts.deferred;
    }
   }
-  sync_pending();
+  // Forget fully removed masks once refresh is no longer pending. The engine
+  // will restore naturally streamed inactive cells without any patch.
+  for(auto it=maskTouched.begin();it!=maskTouched.end();){
+   auto q=queue.cells.find(*it);
+   if(q!=queue.cells.end()&&!q->second.dirty&&!exclusions.count(*it)&&!sectors.count(sector(*it))){
+    queue.cells.erase(q);it=maskTouched.erase(it);
+   }else ++it;
+  }
+  tickets.prune(queue);sync_pending();
  }
 }
 static void report(FILE*f){
@@ -425,6 +545,13 @@ static void report(FILE*f){
  native=counts.nativeBusy.exchange(0),retried=counts.retried.exchange(0),exhausted=counts.exhausted.exchange(0),
  waits=counts.waits.exchange(0),slow=counts.slowWait.exchange(0),waitMax=counts.waitMaxMs.exchange(0),
  pubMax=counts.publishToParseMaxMs.exchange(0),loadMax=counts.unloadToParseMaxMs.exchange(0);
+ {
+  std::unique_lock<std::mutex> l(mutex,std::try_to_lock);
+  if(l){for(const auto&name:newNames)fprintf(f,"GRASS asset %s\n",name.c_str());newNames.clear();}
+ }
+ const auto mc=maskCommits.exchange(0),md=maskChanged.exchange(0),mh=maskHidden.exchange(0),
+ mg=maskGroups.exchange(0),mu=maskUnknown.exchange(0),mr=maskRefused.exchange(0);
+ if(mc||md||mh||mg||mu||mr)fprintf(f,"GRASS snapshots=%u changedCells=%u hidden=%u eligibleGroups=%u otherGroups=%u refused=%u\n",mc,md,mh,mg,mu,mr);
  if(published||candidates||unloaded||callbacks||shifted||refused||stale||bad||expired||resets||complete||deferred||inactive||streaming||manager)
   fprintf(f,"MERGED published=%u candidates=%u unloaded=%u busy=%u refused=%u callbacks=%u shifted=%u offGround=%u crossCell=%u stale=%u badBuffer=%u expired=%u reset=%u pending=%u complete=%u deferred=%u inactive=%u streaming=%u job270=%u jobOther=%u groupBusy=%u identity=%u managerBusy=%u nativeBusy=%u retried=%u exhausted=%u waits=%u slowWait=%u waitMaxMs=%u publishToParseMaxMs=%u unloadToParseMaxMs=%u\n",
    published,candidates,unloaded,busy,refused,callbacks,shifted,off,cross,stale,bad,expired,resets,pendingCells.load(),complete,deferred,inactive,streaming,j270,other,group,identity,manager,native,retried,exhausted,waits,slow,waitMax,pubMax,loadMax);

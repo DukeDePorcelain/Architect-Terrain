@@ -11,23 +11,29 @@ $expectedDll = 'B5C529279C73950B5F53A30B5554F94EBE176A5A551823BFDFD6FD74425148A2
 if ((Get-FileHash -LiteralPath (Join-Path $GameBin 'WHGame.dll') -Algorithm SHA256).Hash -ne $expectedDll) { throw 'Unsupported WHGame.dll hash; no ASI changed.' }
 if (!$Asi) {
   $root = Split-Path -Parent $PSScriptRoot
-  $items = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter 'ArchitectTerrainAlpha18.asi')
-  if ($items.Count -ne 1) { throw 'Specify -Asi with the path to ArchitectTerrainAlpha18.asi.' }
+  $items = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter 'ArchitectTerrainAlpha18Rev2.asi')
+  if ($items.Count -ne 1) { throw 'Specify -Asi with the path to ArchitectTerrainAlpha18Rev2.asi.' }
   $Asi = $items[0].FullName
 }
 if (!(Test-Path -LiteralPath $Asi -PathType Leaf)) { throw "ASI not found: $Asi" }
-if ([IO.Path]::GetFileName($Asi) -ne 'ArchitectTerrainAlpha18.asi') { throw 'Wrong ASI name; expected Alpha18.' }
+if ([IO.Path]::GetFileName($Asi) -ne 'ArchitectTerrainAlpha18Rev2.asi') { throw 'Wrong ASI name; expected Alpha18 Rev2.' }
 $bytes = [IO.File]::ReadAllBytes($Asi)
 if ($bytes.Length -lt 4096 -or $bytes[0] -ne 77 -or $bytes[1] -ne 90) { throw 'Invalid PE.' }
 $pe = [BitConverter]::ToInt32($bytes,60)
 if ($pe -lt 64 -or $pe -gt ($bytes.Length-24) -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664) { throw 'Expected a Windows x64 ASI.' }
+if (Test-Path -LiteralPath (Join-Path $GameBin 'ArchitectTerrainAlpha18Rev2.asi')) { throw 'Rev2 already installed. Roll back to Alpha18 before reinstalling, to preserve a valid rollback.' }
+if (!(Test-Path -LiteralPath (Join-Path $GameBin 'ArchitectTerrainAlpha18.asi') -PathType Leaf)) { throw 'Active Alpha18 baseline required for this upgrade and rollback.' }
 $stamp = (Get-Date -Format yyyyMMddHHmmss) + '.' + [guid]::NewGuid().ToString('N').Substring(0,8)
-$backup = Join-Path $GameBin ("ArchitectAlpha18-backup." + $stamp)
+$backup = Join-Path $GameBin ("ArchitectAlpha18Rev2-backup." + $stamp)
 New-Item -ItemType Directory -Path $backup | Out-Null
-$target = Join-Path $GameBin 'ArchitectTerrainAlpha18.asi'
-$staged = Join-Path $GameBin ("ArchitectTerrainAlpha18.staging." + $stamp)
+$target = Join-Path $GameBin 'ArchitectTerrainAlpha18Rev2.asi'
+$staged = Join-Path $GameBin ("ArchitectTerrainAlpha18Rev2.staging." + $stamp)
 $files = @(Get-ChildItem -LiteralPath $GameBin -File -Filter 'ArchitectTerrain*.asi' | Where-Object { $_.Name -ne 'ArchitectTerrain.asi' })
-$tpv = Join-Path $GameBin 'KCD2_TPVCamera.asi'
+# The old Cleanup TEST hook can patch the same decoded buffers. Keep the
+# binary and its INI in place/backed up, but do not load both hooks.
+$grass = Join-Path $GameBin 'ArchitectGrass.asi'
+if (Test-Path -LiteralPath $grass -PathType Leaf) { $files += (Get-Item -LiteralPath $grass) }
+$tpv = Join-Path $GameBin 'KCD2_TPVCamera.asi' 
 if (Test-Path -LiteralPath $tpv -PathType Leaf) {
   if ($DisableTpvCamera) { $files += (Get-Item -LiteralPath $tpv) }
   else { Write-Warning 'TPV Camera is active. Alpha18 freecam will refuse; rerun installer with -DisableTpvCamera or disable TPV manually.' }
@@ -81,7 +87,7 @@ try {
   }
   throw
 }
-Write-Host "ALPHA18 INSTALLED" -ForegroundColor Green
+Write-Host "ALPHA18 REV2 INSTALLED" -ForegroundColor Green
 Write-Host "Previous ASIs saved in $backup"
-Write-Host 'ArchitectTerrain.asi / ArchitectGrass.asi and terrain profiles untouched. Builder PAK patched.'
+Write-Host 'ArchitectTerrain.asi and terrain profiles untouched. Previous ArchitectGrass.asi backed up/disabled if active; Rev2 owns vegetation. Builder PAK patched.'
 Get-ChildItem -LiteralPath $GameBin -File -Filter '*.asi' | Select-Object Name

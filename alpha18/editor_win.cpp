@@ -100,6 +100,7 @@ static bool camera_read(uintptr_t base,at::Camera&c){
 
 #include "flight_win.hpp"
 #include "construction_win.hpp"
+#include "grass_bridge_win.hpp"
 
 // ----------------------------------------------- confirmed invalidation (Alpha13)
 namespace refresh {
@@ -131,7 +132,7 @@ static __declspec(noinline) void frame(void* p,uint32_t a,uint32_t b,void* c){
  const auto site=reinterpret_cast<uintptr_t>(AT_RETURN_ADDRESS());
  original(p,a,b,c);
  std::unique_lock<std::mutex> lock(guard,std::try_to_lock);
- if(!lock||(!armed&&!merged_sync::wanted()&&!construction_bridge::wanted()))return;
+ if(!lock||(!armed&&!merged_sync::wanted()&&!construction_bridge::wanted()&&!grass_bridge::wanted()))return;
  if(armed)++calls;
  if(site!=base+0x4e6669){why="other call site";return;}
  if(armed)++site_hits;
@@ -140,6 +141,7 @@ static __declspec(noinline) void frame(void* p,uint32_t a,uint32_t b,void* c){
  if(!get(base+0x5495108,renderer)||renderer!=reinterpret_cast<uintptr_t>(p)){why="renderer mismatch";return;}
  if(!read(reinterpret_cast<uintptr_t>(c),pass,sizeof pass)||pass[1]||pass[2]||pass[0x2d]){why="secondary render pass";return;}
  construction_bridge::main_tick();
+ try{grass_bridge::main_tick();}catch(...){++merged_sync::maskRefused;}
  if(!armed&&!merged_sync::wanted())return;
  uintptr_t cvar=0;int value=0;
  if(!get(base+0x5495118,cvar)||!cvar||!get(cvar+0x370,value)){why="cvar unreadable";return;}
@@ -253,9 +255,9 @@ static DWORD WINAPI run(void*){
  merged_sync::allowAcceleration=GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES;
  if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha16.no_wait"))return 0;
  if(GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES)merged_sync::allowAcceleration=false;
- if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha18.log"))return 0;
+ if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha18Rev2.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain Alpha18 | construction and flight editor | Alpha16 persistent terrain profiles\n");fflush(f);
+ fprintf(f,"Architect Terrain Alpha18 Rev2 | construction and flight editor | Alpha16 persistent terrain profiles\n");fflush(f);
  Runtime rt{};
  for(int i=0;i<120&&!rt.base;++i){rt.base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!rt.base)Sleep(1000);}
  if(!rt.base||!verify_build(f,rt.base)){fprintf(f,"STOP unsupported game\n");fclose(f);return 0;}
@@ -271,6 +273,8 @@ static DWORD WINAPI run(void*){
  if(!refresh::install(f,rt.base)){fprintf(f,"STOP hook refused; no writes\n");fclose(f);return 0;}
  freecam::install(f,rt.base);
  construction_bridge::init(rt.base);
+ grass_bridge::init(rt.base);
+ fprintf(f,"GRASS bridge=%s\n",grass_bridge::wanted()?"PASS":"disabled");
  fprintf(f,"CONSTRUCTION console anchors=%s\n",construction_bridge::status().supported?"PASS":"FAIL");
  fprintf(f,"READY Ctrl+Shift+F9 brush mode; F12 flight; F6 mode F5 level F4 slope A/B F10 apply F8 lower\n");fflush(f);
 
@@ -290,7 +294,7 @@ static DWORD WINAPI run(void*){
  };
  int radius=4,strength=3;
  bool building=false,buildChordWas=false,buildMouseWas=true;
- bool buildKeys[256]{}; int buildResult=0;bool buildReadyWas=false;
+ bool buildKeys[256]{}; uint64_t buildEvent=0;bool buildReadyWas=false,grassTool=false;
  static constexpr int buildSpecial[]={VK_BACK,VK_DELETE,VK_UP,VK_DOWN,VK_RETURN,VK_SPACE,VK_OEM_MINUS,VK_RBUTTON,VK_PRIOR,VK_NEXT};
  auto buildEachKey=[&](auto fn){for(int k='A';k<='Z';k++)fn(k);for(int k='0';k<='9';k++)fn(k);for(int k:buildSpecial)fn(k);};
  flight::StampGate stamp;bool flightChordWas=false,tabWas=false,escapeWas=false,paletteMouseWas=true;
@@ -298,6 +302,12 @@ static DWORD WINAPI run(void*){
  bool wasDown[KeyCount]{};uint64_t repeatAt[KeyCount]{};bool needRelease=true;
  wchar_t message[240]=L"Ctrl+Shift+F9: brush mode";uint64_t messageUntil=UINT64_MAX;   // hint stays until first use
  auto say=[&](const wchar_t*t){wcscpy_s(message,240,t);messageUntil=GetTickCount64()+4000;};
+ auto logCompletion=[&](const construction::Completion&ack){
+  if(ack.event==buildEvent)return;
+  buildEvent=ack.event;
+  fprintf(f,"CONSTRUCTION ack session=%d seq=%d op=%d result=%d%s\n",ack.packet.session,ack.packet.seq,ack.packet.op,ack.result,ack.result==-2?" timeout":ack.result==-3?" canceled-unconfirmed":"");
+ };
+ int grassStatusWas=-2,grassAppliedWas=-1;
  for(;;){
   if((uintptr_t)GetModuleHandleW(L"WHGame.dll")!=rt.base){fprintf(f,"STOP WHGame changed\n");break;}
   overlay.pump();RECT rect{};HWND window=nullptr;const bool focused=overlay.target(rect,window);
@@ -352,8 +362,8 @@ static DWORD WINAPI run(void*){
   }
   const bool buildChord=focused&&!needRelease&&chord('B');
   if(buildChord&&!buildChordWas&&flying.active&&world&&enabled){
-   if(building){building=false;construction_bridge::stop();say(L"Terrain mode");}
-   else if(!profileFault&&!dirty&&construction_bridge::begin(now)){building=true;say(L"Construction: waiting for Lua bridge");}
+   if(building){grassTool=false;building=false;construction_bridge::stop();say(L"Terrain mode");}
+   else if(!profileFault&&!dirty&&construction_bridge::begin(now)){grassTool=false;building=true;say(L"Construction: waiting for Lua bridge");}
    else say(L"Construction unavailable: console anchor/ownership refused");
    freecam::panel=false;stamp.reset();buildMouseWas=true;buildEachKey([&](int k){buildKeys[k]=down(k);});flying=freecam::status();
    fprintf(f,"CONSTRUCTION mode=%d\n",int(building));
@@ -435,11 +445,12 @@ static DWORD WINAPI run(void*){
     using namespace construction;
     const bool targetOk=flightView&&aim&&!hit.seamTransition&&surface.finish()&&io.live()&&
       std::hypot(hit.p.x-flying.natural.pos.x,hit.p.y-flying.natural.pos.y)>3.0;
-    auto t=construction_bridge::make_target(cam,hit,targetOk,flying.panel);
+    auto t=construction_bridge::make_target(cam,hit,targetOk,flying.panel);t.grass=grassTool;
     construction_bridge::update(t,now);
     bool edge[256]{};
     buildEachKey([&](int k){bool held=focused&&down(k);edge[k]=held&&!buildKeys[k];buildKeys[k]=held;});
     auto cs=construction_bridge::status();
+    logCompletion(cs.completed); // before any new send can replace the completion
     int op=None,arg=0;
     const bool mouseEdge=mouse&&!buildMouseWas;
     buildMouseWas=mouse;
@@ -458,7 +469,14 @@ static DWORD WINAPI run(void*){
       }
      }else{
       if(fire[::Undo])op=construction::Undo;else if(fire[::Redo])op=construction::Redo;
-      else if(edge[VK_RBUTTON])op=Cancel;
+      else if(edge[VK_RBUTTON]&&!grassTool)op=Cancel;
+      else if(edge['H']){grassTool=!grassTool;say(grassTool?L"Grass brush: LMB remove, RMB restore":L"Construction active");}
+      else if(grassTool){
+       if(mouseEdge&&targetOk){op=GrassHide;arg=radius;}
+       else if(edge[VK_RBUTTON]&&targetOk){op=GrassRestore;arg=radius;}
+       else if(fire[::Apply]&&targetOk){op=GrassHide;arg=radius;}
+       else if(fire[::Lower]&&targetOk){op=GrassRestore;arg=radius;}
+      }
       else if(edge['N'])op=Next;else if(edge['J'])op=Prev;
       else if(edge['R']){op=Rotate;arg=1;}else if(edge['T']){op=Rotate;arg=-1;}
       else if(edge['G'])op=Grid;else if(edge['L'])op=Line;
@@ -467,9 +485,11 @@ static DWORD WINAPI run(void*){
       else if(mouseEdge&&targetOk)op=Place;
      }
     }
-    if(op!=None&&construction_bridge::command(op,arg,t,now)){fprintf(f,"CONSTRUCTION queued op=%d arg=%d target=%d,%d,%d\n",op,arg,t.x,t.y,t.z);}
+    if(op!=None&&construction_bridge::command(op,arg,t,now)){
+     auto sent=construction_bridge::status();
+     fprintf(f,"CONSTRUCTION queued session=%d seq=%d op=%d arg=%d target=%d,%d,%d\n",sent.session,sent.sequence,op,arg,t.x,t.y,t.z);
+    }
     if(cs.ready!=buildReadyWas){buildReadyWas=cs.ready;fprintf(f,"CONSTRUCTION Lua ready=%d\n",int(cs.ready));}
-    if(cs.result!=buildResult){buildResult=cs.result;fprintf(f,"CONSTRUCTION result=%d\n",buildResult);}
     if(cs.fault)say(L"Construction bridge fault - toggle mode or restart; no retries");
     else if(!cs.ready)say(L"Waiting for Architect Lua / Mercenaries / known map");
     else if(cs.busy)say(L"Construction command pending");
@@ -477,7 +497,8 @@ static DWORD WINAPI run(void*){
     if(cameraOk&&!flying.panel&&targetOk){
      frame.hit=true;
      for(unsigned i=0;i<at::RingPoints;i++){const double a=6.283185307179586*i/at::RingPoints;
-      frame.visible[i]=at::project(cam,{hit.p.x+.35*std::cos(a),hit.p.y+.35*std::sin(a),hit.p.z+.08},frame.points[i]);}
+      const double r=grassTool?radius:.35,x=hit.p.x+r*std::cos(a),y=hit.p.y+r*std::sin(a);double z=hit.p.z;
+      if(!grassTool||at::height_at(surface,x,y,z)==AT_OK)frame.visible[i]=at::project(cam,{x,y,z+.08},frame.points[i]);}
     }
    }else{
    bool didEdit=false;
@@ -600,11 +621,20 @@ static DWORD WINAPI run(void*){
   if(building){
    frame.construction=true;frame.palette=flying.panel;frame.flying=flying.active;frame.brushColor=RGB(250,203,104);
    swprintf_s(frame.title,240,L"AT18 | CONSTRUCTION | %.0f m/s | Ctrl+Shift+B terrain",flight::Speeds[flying.speed]);
-   wcscpy_s(frame.context,240,L"LMB place | M move | Del remove | R/T rotate | L line | G grid");
-   wcscpy_s(frame.flightLine,240,L"Tab search | J/N object | PgUp/Dn height | Ctrl+Shift+F11/F7 undo/redo");
+   if(grassTool){
+    swprintf_s(frame.context,240,L"GRASS R %d m | LMB remove | RMB restore | Ctrl+Shift+PgUp/Dn radius | H objects",radius);
+    swprintf_s(frame.title,240,L"AT18 R2 | GRASS | masks %d | pending cells %u",grass_bridge::applied.load(),merged_sync::pendingCells.load());
+    frame.brushColor=RGB(80,230,130);
+   }else wcscpy_s(frame.context,240,L"LMB place | M move | Del remove | R/T rotate | L line | G grid | H grass");
+   wcscpy_s(frame.flightLine,240,grassTool?L"Ctrl+Shift+F11/F7 undo/redo | H objects | Esc exit":L"Tab search | J/N object | PgUp/Dn height | Ctrl+Shift+F11/F7 undo/redo");
   }
   wcscpy_s(frame.label,240,message);
   if(focused&&(enabled||GetTickCount64()<=messageUntil))overlay.show(window,rect,frame,f);else overlay.hide();
+  logCompletion(construction_bridge::status().completed);
+  int gstate=grass_bridge::stateForHud.load(),gcount=grass_bridge::applied.load();
+  if(gstate!=grassStatusWas||gcount!=grassAppliedWas){grassStatusWas=gstate;grassAppliedWas=gcount;
+   fprintf(f,"GRASS bridge state=%d activeMasks=%d (1=accepted,0=waiting,-1=refused)\n",gstate,gcount);
+  }
   merged_sync::report(f);fflush(f);Sleep(enabled?40:120);
  }
  construction_bridge::stop();freecam::stop();if(dirty&&!profileFault)saveProfile();overlay.hide();fclose(f);return 0;

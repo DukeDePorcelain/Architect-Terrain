@@ -42,8 +42,8 @@ static bool begin(uint64_t now){
  channel.start(now);target={};needsTick=true;return true;
 }
 static void stop(){std::lock_guard<std::mutex> l(mutex);channel.stop();target={};}
-struct Status{bool supported,ready,busy,fault;int result;};
-static Status status(){std::lock_guard<std::mutex> l(mutex);return {supported&&!failed,channel.ready(),channel.busy(),channel.fault()||failed,channel.result()};}
+struct Status{bool supported,ready,busy,fault;int result,session,sequence;Completion completed;};
+static Status status(){std::lock_guard<std::mutex> l(mutex);return {supported&&!failed,channel.ready(),channel.busy(),channel.fault()||failed,channel.result(),channel.session(),channel.sequence(),channel.completion()};}
 static void update(Target t,uint64_t now){std::lock_guard<std::mutex> l(mutex);target=t;channel.pulse(now);}
 static bool command(int op,int arg,Target t,uint64_t now){
  std::lock_guard<std::mutex> l(mutex);return channel.send(op,arg,t,now);
