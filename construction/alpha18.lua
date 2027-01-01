@@ -2,16 +2,31 @@
 -- All entities are spawned through the already available Mercenaries backend.
 -- No new native physics calls; original terrain profile and legacy buildings unchanged.
 -- ARCHITECT_ALPHA18_BRIDGE_V1
+-- ARCHITECT_ALPHA18_REV6
 do
 local A=assert(Architect,"Architect backend absent")
 local B={rows={},undo={},redo={},session=0,lastTick=-1,quiet=0,seen=0,active=false,
   grid=1,offset=0,yaw=0,query="",cursor=1,index=1,nextId=1,loaded=false,locked=false}
 Architect18=B
 local MAX=150
-local MAX_HISTORY=64
+local MAX_HISTORY=256
+B.historySerial=0;B.receipt=0
 local function log(s) System.LogAlways("[Architect18] "..tostring(s)); B.note=tostring(s) end
 local function cv(k) local ok,v=pcall(System.GetCVar,"at18_"..k); return ok and tonumber(v) or nil end
-local function set(k,v) pcall(System.SetCVar,"at18_"..k,tostring(v)) end
+local function set(k,v)
+ if cv(k)==v then return true end
+ local ok=pcall(System.SetCVar,"at18_"..k,v)
+ if ok and cv(k)==v then return true end
+ ok=pcall(System.SetCVar,"at18_"..k,tostring(v))
+ return ok and cv(k)==v
+end
+-- Publish a receipt before ACK, and retry only the output fields (never
+-- the scene mutation). This uses the same verified numeric CVar branch.
+function B:ack(seq,result,reason,receipt)
+ if set("receipt",receipt) and set("reason",reason) and set("result",result) and set("ack",seq) then self.pendingAck=nil;return true end
+ self.pendingAck={seq=seq,result=result,reason=reason,receipt=receipt,tries=(self.pendingAck and self.pendingAck.tries or 0)+1}
+ return false
+end
 local function finite(n) return type(n)=="number" and n==n and math.abs(n)<100000 end
 local function pos(x,y,z) return {x=x,y=y,z=z} end
 local function clone(r) return {uid=r.uid,i=r.i,x=r.x,y=r.y,z=r.z,a=r.a} end
@@ -236,6 +251,12 @@ function B:grassSave(rows)
  end
  self.grassDisk=new;self.grassRows=rows;self.grassDirty=true;return true
 end
+function B:record(t)
+ self.historySerial=self.historySerial+1;t.id=self.historySerial
+ self.undo[#self.undo+1]=t
+ if #self.undo>MAX_HISTORY then table.remove(self.undo,1) end
+ self.redo={};self.receipt=t.id
+end
 function B:grassStroke(w,restore)
  if not self.loaded or self.locked or self.grassLocked or w.valid~=1 then
   self:grassStatus(-10);log("GRASS brush refused: profile, scene or target invalid");return false
@@ -268,9 +289,7 @@ function B:grassStroke(w,restore)
  if #after>MAX_GRASS then log("Grass brush capacity; restore areas to free slots");return false end
  if grassencode(before)==grassencode(after) then return true end
  if not self:grassSave(after) then self:grassStatus(-12);log("Grass save refused");return false end
- self.undo[#self.undo+1]={grassBefore=before,grassAfter=after}
- if #self.undo>MAX_HISTORY then table.remove(self.undo,1) end
- self.redo={};log("GRASS brush saved rows="..#after);return true
+ self:record({grassBefore=before,grassAfter=after});log("GRASS brush saved rows="..#after);return true
 end
 local function footprint(r)
  local c=A.catalog[r.i];if not c then return nil end
@@ -440,17 +459,16 @@ function B:transaction(before,after)
 end
 function B:commit(before,after)
  if not self:transaction(before,after) then return false end
- self.undo[#self.undo+1]={before=before,after=after}
- if #self.undo>MAX_HISTORY then table.remove(self.undo,1) end
- self.redo={};return true
+ self:record({before=before,after=after});return true
 end
-function B:history(redo)
+function B:history(redo,expected)
  local from,to=redo and self.redo or self.undo,redo and self.undo or self.redo
  local t=from[#from];if not t then log("History empty");return false end
+ if expected and expected>0 and t.id~=expected then log("History identity changed");return false end
  local ok
  if t.grassBefore then ok=self:grassSave(redo and t.grassAfter or t.grassBefore)
  else ok=self:transaction(redo and t.before or t.after,redo and t.after or t.before) end
- if ok then table.remove(from);to[#to+1]=t end
+ if ok then table.remove(from);to[#to+1]=t;self.receipt=t.id end
  return ok
 end
 -- Session baseline survives transport reconnects, but never a world reload.
@@ -460,7 +478,7 @@ function B:beginEdit(epoch)
  self.editEpoch=epoch;self.sessionRows={}
  for _,r in ipairs(self.rows) do self.sessionRows[#self.sessionRows+1]=clone(r) end
  self.sessionGrass=copylist(self.grassRows or {})
- self.undo={};self.redo={}
+ self.undo={};self.redo={};self.historySerial=0;self.receipt=0
  log("SESSION baseline epoch="..epoch.." rows="..#self.sessionRows)
 end
 function B:cancelEdit(epoch)
@@ -500,14 +518,14 @@ function B:search()
 end
 function B:select(i)
  if not modelok(i) then return false end
- self.lastIndex=i;self.index=i;self.yaw=0;self.offset=0;self.anchor=nil;self.moving=nil;self.line=false;self.ghostKey=nil
+ self.shown=nil;self.previewKey=nil;self.lastIndex=i;self.index=i;self.yaw=0;self.offset=0;self.anchor=nil;self.moving=nil;self.line=false;self.ghostKey=nil
  log("SELECT "..i.." "..A.catalog[i][1]);return true
 end
 function B:step(d)
  for j,i in ipairs(self.catalog) do if i==self.index then return self:select(self.catalog[(j-1+d)%#self.catalog+1]) end end
 end
 function B:stop()
- self.waitRemoval=nil;self.cancelJob=nil
+ self.waitRemoval=nil;self.cancelJob=nil;self.pendingAck=nil;self.shown=nil;self.aimUid=0;self.previewState=0
  local wasActive=self.active
  if self.active then
   self.savedYaw=self.yaw;self.savedOffset=self.offset;self.savedLine=self.line
@@ -517,7 +535,7 @@ function B:stop()
   self.spec=nil;self.ghostKey=nil;self.anchor=nil;self.moving=nil;self.line=false
   log("Editor closed")
  end
- if wasActive then set("ready",0) end
+ if wasActive then set("preview",0);set("aim_uid",0);set("ready",0) end
 end
 function B:start(epoch)
  if not self.loaded or self.locked or not player or not mercenaries or mercenaries.ActivePlacement or mercenaries.WallBuildActive or (mercenaries.BL and mercenaries.BL.placing) then return false end
@@ -529,8 +547,9 @@ function B:start(epoch)
  self:select(modelok(self.lastIndex or 0) and self.lastIndex or preferred or self.catalog[1])
  if resume then self.yaw=self.savedYaw or 0;self.offset=self.savedOffset or 0;self.line=self.savedLine or false end
  self.hiddenGhost=false;self.active=true;A.nativeActive=true
+ self.shown=nil;self.ghostKey=nil;self.previewKey=nil;self.aimUid=0;self.previewState=0;set("preview",0);set("aim_uid",0)
  A:installInputGuard()
- self.spec={info={already="Architect18",cancelled="",raised="",aim="",blocked="",limit=""},atMax=function() return false end,
+ self.spec={parts={},info={already="Architect18",cancelled="",raised="",aim="",blocked="",limit=""},atMax=function() return false end,
    confirm=function() end,onCancel=function() B:stop() end}
  A.spec=self.spec;mercenaries.ActivePlacement=self.spec
  A:ensureHUD()
@@ -558,11 +577,66 @@ function B:target(w)
  local z=ground(p);if not z or math.abs(z-p.z)>5 then return nil end
  p.z=z;return p
 end
+-- Exact intersections against the same measured boxes used to build the
+-- Estate colliders. No guess at a house radius and no deletion of legacy IDs.
+local function boxhit(p,d,b)
+ local lo,hi=0,60
+ for i,k in ipairs({"x","y","z"}) do
+  local h=b[i+3]/2+.003; local q=p[k]-b[i];local v=d[k]
+  if math.abs(v)<1e-8 then if math.abs(q)>h then return nil end
+  else
+   local a,c=(-h-q)/v,(h-q)/v;if a>c then a,c=c,a end
+   lo=math.max(lo,a);hi=math.min(hi,c);if lo>hi then return nil end
+  end
+ end
+ return lo
+end
 function B:aim(w)
- local h=ray(pos(w.px/1000,w.py/1000,w.pz/1000),pos(w.dx/1000000*60,w.dy/1000000*60,w.dz/1000000*60),1,7,true)
+ local p=pos(w.px/1000,w.py/1000,w.pz/1000)
+ local d=pos(w.dx/1000000,w.dy/1000000,w.dz/1000000)
+ local len=math.sqrt(d.x*d.x+d.y*d.y+d.z*d.z)
+ if len<.98 or len>1.02 then return nil end
+ local h=ray(p,pos(d.x*60,d.y*60,d.z*60),1,7,true)
  local e=h and h.entity
- local id=type(e)=="table" and e.id or e
- if id then for _,r in ipairs(self.rows) do if r.owned and r.owned[id] and self:live(r) then return r end end end
+ local id=e
+ if type(e)=="table" or type(e)=="userdata" then
+  local ok,value=pcall(function() return e.id end);id=ok and value or e
+ end
+ if not id and h then id=h.entityId or h.entityid end
+ if id then
+  for _,r in ipairs(self.rows) do
+   if r.owned and r.owned[id] then
+    if self:live(r) then return r end
+    log("Target changed: assembly not fully live");return nil
+   end
+  end
+ end
+ -- Respect a nearer physical obstacle. If the engine returned a hit but
+ -- no position, do not bypass it. Without any hit, measured owned boxes
+ -- can still identify collision proxies whose entity field was not exposed.
+ local limit=60
+ if h then
+  if not h.pos or not finite(h.pos.x) or not finite(h.pos.y) or not finite(h.pos.z) then return nil end
+  limit=math.min(60,(h.pos.x-p.x)*d.x+(h.pos.y-p.y)*d.y+(h.pos.z-p.z)*d.z+.06)
+ end
+ local best,dist=nil,limit
+ for _,r in ipairs(self.rows) do
+  local c=A.catalog[r.i];local data=c and arch14Data and arch14Data[c[1]]
+  local parts=c and (A.buildingParts or {})[r.i];local v=parts and parts[1]
+  if data and v and #((r.hidden) or {})>0 and (r.x-p.x)^2+(r.y-p.y)^2+(r.z-p.z)^2<100^2 then
+   local ca,sa=math.cos(r.a),math.sin(r.a)
+   local ox,oy,oz=r.x+ca*v[2]-sa*v[3],r.y+sa*v[2]+ca*v[3],r.z+v[4]
+   local a=r.a+v[7];ca,sa=math.cos(a),math.sin(a)
+   local q=pos(ca*(p.x-ox)+sa*(p.y-oy),-sa*(p.x-ox)+ca*(p.y-oy),p.z-oz)
+   local u=pos(ca*d.x+sa*d.y,-sa*d.x+ca*d.y,d.z)
+   local nearest=dist
+   for _,box in ipairs(data.boxes) do
+    local t=boxhit(q,u,box);if t and t<nearest then nearest=t end
+   end
+   if nearest<dist and self:live(r) then best,dist=r,nearest end
+  end
+ end
+ return best
 end
 local function norm(a) return (a+math.pi)%(2*math.pi)-math.pi end
 function B:poses(p)
@@ -591,28 +665,59 @@ function B:poses(p)
  end
  return {{i=self.index,x=p.x,y=p.y,z=p.z+(c[3] or 0)+self.offset,a=norm(self.yaw)}}
 end
+-- GhostBuild is the existing nonphysical Mercenaries preview mechanism.
+-- Match the committed assembly's local transforms, including doors/parts.
+local function previewParts(poses)
+ local list,transforms={},{}
+ for _,r in ipairs(poses) do
+  local c=A.catalog[r.i];local parts=(A.buildingParts or {})[r.i] or {{c[2],0,0,0,0,0,0,1,1,1}}
+  local ca,sa=math.cos(r.a),math.sin(r.a)
+  for _,v in ipairs(parts) do
+   list[#list+1]={model=v[1],x=0,y=0,z=0}
+   transforms[#transforms+1]={p=pos(r.x+ca*v[2]-sa*v[3],r.y+sa*v[2]+ca*v[3],r.z+v[4]),a=pos(v[5],v[6],r.a+v[7])}
+  end
+ end
+ return list,transforms
+end
 function B:preview(p,panel)
  if not self.active or not A:isBuilding() then return false end
- local m=mercenaries;local c=A.catalog[self.index];local poses=not panel and self:poses(p) or {}
- -- Reuse one nonphysical ghost part for single placement; multiple for line.
- local key=tostring(self.index)..":"..#poses
- if #poses==0 then m:GhostSetValid(false);for _,g in ipairs(m.GhostParts or {}) do if g.ent then pcall(g.ent.DrawSlot,g.ent,0,0) end end;return false end
- if self.ghostKey~=key then
-  local parts={};for j=1,#poses do parts[j]={model=c[2],x=0,y=0,z=0} end
+ local m=mercenaries;local poses=not panel and self:poses(p) or {}
+ if #poses==0 then
+  m.PlacePos=nil;m.PlaceValid=false;m:GhostSetValid(false)
+  for _,g in ipairs(m.GhostParts or {}) do if g.ent then pcall(g.ent.DrawSlot,g.ent,0,0) end end
+  self.shown=nil;return false
+ end
+ local parts,transforms=previewParts(poses)
+ local key=tostring(self.index)..":"..#parts
+ if self.ghostKey~=key or #(m.GhostParts or {})~=#parts then
+  self.spec.parts=parts;m.PlaceValid=false;m._ghostValid=nil
   m:GhostBuild(parts);self.ghostKey=key
  end
- for j,r in ipairs(poses) do
-  local g=m.GhostParts and m.GhostParts[j];if not(g and g.ent) then self.ghostKey=nil;return false end
-  if g.ent.DrawSlot then g.ent:DrawSlot(0,1) end
-  g.ent:SetPos(pos(r.x,r.y,r.z));g.ent:SetAngles(pos(0,0,r.a))
+ m.PlacePos=p;m.PlaceAngle=self.yaw;m.PlaceValid=true
+ -- The existing single-model path uses GhostMove to activate/update the
+ -- ghost. Then place every part explicitly at the same assembly transform.
+ if m.GhostMove then pcall(m.GhostMove,m,p,self.yaw,(A.catalog[self.index][3] or 0)+self.offset) end
+ if not self.shown then m._ghostValid=nil end
+ m:GhostSetValid(true)
+ for j,t in ipairs(transforms) do
+  local g=m.GhostParts and m.GhostParts[j]
+  if not(g and g.ent) or System.GetEntity(g.ent.id)~=g.ent then self.ghostKey=nil;self.shown=nil;m.PlaceValid=false;return false end
+  g.ent:DrawSlot(0,1);g.ent:SetPos(t.p);g.ent:SetAngles(t.a)
  end
- m:GhostSetValid(true);return true
+ self.shown=poses;return true
+end
+local function samePreview(a,b)
+ if not a or #a~=#b or #b==0 then return false end
+ for i,r in ipairs(a) do local q=b[i]
+  if r.i~=q.i or math.abs(r.a-q.a)>.001 or (r.x-q.x)^2+(r.y-q.y)^2+(r.z-q.z)^2>.04 then return false end
+ end
+ return true
 end
 local function round(v,n) return tonumber(string.format(n,v)) end
 function B:place(p)
  if not p then log("No verified ground target");return false end
- if self.line and not self.anchor then self.anchor=p;log("Fence start set");return true end
- local rows=self:poses(p);if #rows==0 or #self.rows+#rows>MAX then return false end
+ if self.line and not self.anchor then self.anchor=p;self.previewKey=nil;self.shown=nil;log("Fence start set");return true end
+ local rows=self:poses(p);if #rows==0 or #self.rows+#rows-(self.moving and 1 or 0)>MAX then return false end
  local before={}
  local playerPos=player and player:GetWorldPos()
  if not playerPos then return false end
@@ -625,9 +730,10 @@ function B:place(p)
  if self.moving then before={clone(self.moving)} end
  if not self:commit(before,rows) then return false end
  if not self.moving then self.nextId=self.nextId+#rows end
- self.moving=nil;self.anchor=nil;self.ghostKey=nil;return true
+ self.moving=nil;self.anchor=nil;return true
 end
 function B:command(w)
+ self.receipt=0
  local op,arg=w.op,w.arg or 0
  if op>=13 and op<=17 then
   if w.panel~=1 then return false end
@@ -640,20 +746,25 @@ function B:command(w)
  end
  if op==20 then return self:cancelEdit(w.epoch) end
  -- Selection/rotation/grid/history are safe while pointer is over toolbar.
- if w.panel==1 and (op==1 or op==8 or op==9 or op==18 or op==19) then return false end
+ if w.panel==1 and (op==1 or op==8 or op==9 or op==18 or op==19 or op==21) then return false end
  if op==18 or op==19 then if w.grass~=1 then return false end;return self:grassStroke(w,op==19) end
- if op==1 then return self:place(self:target(w))
+ if op==1 then
+  local p=self:target(w)
+  if not p or not samePreview(self.shown,self:poses(p)) then log("Preview not ready at this target");return false end
+  return self:place(p)
  elseif op==2 then self.anchor=nil;self.moving=nil;self.ghostKey=nil;return true
  elseif op==3 or op==4 then return self:step(op==3 and 1 or -1)
  elseif op==5 then self.yaw=norm(self.yaw+(arg<0 and -1 or 1)*math.pi/12);return true
  elseif op==6 then self.grid=({[0]=.5,[.5]=1,[1]=2,[2]=0})[self.grid];self.anchor=nil;return true
  elseif op==7 then local c=A.catalog[self.index];if self.moving or not (c[4]=="Fences" or c[6]=="wall" or c[6]=="short" or c[6]=="fence") then log("Line: select fence");return false end
   self.line=not self.line;self.anchor=nil;return true
- elseif op==8 or op==9 then
-  local r=self:aim(w);if not r then log("Aim at your Alpha18 object");return false end
+ elseif op==8 or op==9 or op==21 then
+  local r=self:aim(w);if not r or (arg>0 and arg~=r.uid) then log("Aim at your Alpha18 object: target changed");return false end
   if op==9 then self.moving=nil;return self:commit({clone(r)},{}) end
-  self:select(r.i);self.moving=r;self.yaw=r.a;return true
- elseif op==10 or op==11 then self.moving=nil;self.anchor=nil;return self:history(op==11)
+  self:select(r.i);self.moving=op==8 and r or nil;self.yaw=r.a
+  local base=ground(pos(r.x,r.y,r.z));if base then self.offset=math.max(-3,math.min(3,r.z-base-(A.catalog[r.i][3] or 0))) end
+  return true
+ elseif op==10 or op==11 then self.moving=nil;self.anchor=nil;return self:history(op==11,arg)
  elseif op==12 then self.offset=math.max(-3,math.min(3,self.offset+(arg<0 and -.1 or .1)));return true
  end
  return false
@@ -662,7 +773,7 @@ local function wire()
  if cv("active")~=1 then return nil end
  local w={}
  for _,k in ipairs({"active","session","tick","seq","op","arg","x","y","z","px","py","pz","dx","dy","dz","valid","panel","grass"}) do w[k]=cv(k);if not w[k] or w[k]%1~=0 or math.abs(w[k])>1000000000 then return nil end end
- w.action=cv("action") or 0;w.epoch=cv("epoch") or 0
+ w.action=cv("action") or 0;w.epoch=cv("epoch") or 0;w.catalog=cv("catalog") or 0
  return w
 end
 function B:poll()
@@ -693,17 +804,22 @@ function B:poll()
  if self.session~=w.session or not self.active then
   local resumed=self.session==w.session
   self:stop();self.session=w.session;self.seen=w.seq
-  set("reason",resumed and 7 or 0);set("ack",self.seen);set("result",resumed and -1 or 0)
-  if self:start(w.epoch) then self:beginEdit(w.epoch);set("ready",self.session) end
+  if not self:ack(self.seen,resumed and -1 or 0,resumed and 7 or 0,0) then self:stop();return end
+  if self:start(w.epoch) then self:beginEdit(w.epoch);if not set("ready",self.session) then self:stop() end end
   return
  end
  if not A:isBuilding() then self:stop();return end
  self:beginEdit(w.epoch)
- self.panel=w.panel==1;self.grassMode=w.grass==1;self.action=w.action or 0
+ if self.pendingAck then
+  local a=self.pendingAck
+  if a.seq~=w.seq or a.tries>=6 then self:stop();return end
+  if not self:ack(a.seq,a.result,a.reason,a.receipt) then return end
+ end
+ self.panel=w.panel==1;self.catalogOpen=w.catalog==1;self.grassMode=w.grass==1;self.action=w.action or 0
  if self.waitRemoval then
   if next(self.retiring) then return end
-  if self.waitRemoval==w.seq then set("reason",0);set("result",1);set("ack",self.waitRemoval) end
-  self.waitRemoval=nil
+  if self.waitRemoval==w.seq then self:ack(self.waitRemoval,self.locked and -1 or 1,self.locked and 8 or 0,self.receipt) end
+  self.waitRemoval=nil;if self.pendingAck then return end
  end
  if self.cancelJob then
   local job=self.cancelJob
@@ -712,7 +828,7 @@ function B:poll()
   if ok and res==nil then return end -- next owned assembly after native removal
   self.cancelJob=nil
   if not ok then self.locked=true;log("SESSION rollback exception: "..tostring(res)) end
-  set("reason",ok and res and 0 or 9);set("result",ok and res and 1 or -1);set("ack",job.seq)
+  self:ack(job.seq,ok and res and 1 or -1,ok and res and 0 or 9,0)
   return
  end
  if w.seq>self.seen then
@@ -724,7 +840,7 @@ function B:poll()
   local reason=0;local detail=self.note or "condition refused"
   if not ok then reason=8
   elseif not res then
-   if detail:find("History empty",1,true) then reason=1
+   if detail:find("History empty",1,true) or detail:find("History identity changed",1,true) then reason=1
    elseif detail:find("SAVE",1,true) or detail:find("save",1,true) or detail:find("profile",1,true) then reason=3
    elseif detail:find("Target changed",1,true) or detail:find("Aim at",1,true) then reason=4
    elseif detail:find("limit",1,true) or detail:find("budget",1,true) or detail:find("capacity",1,true) then reason=5
@@ -733,28 +849,44 @@ function B:poll()
   end
   log("CMD session="..w.session.." seq="..w.seq.." op="..w.op.." result="..(ok and res and "1" or "-1").." reason="..reason.." detail="..detail)
   if ok and res and next(self.retiring) then self.waitRemoval=self.seen;return end
-  set("reason",reason);set("result",ok and res and 1 or -1);set("ack",self.seen)
-  if self.locked then return end
+  self:ack(self.seen,ok and res and 1 or -1,reason,self.receipt or 0)
+  if self.locked or self.pendingAck then return end
  end
  local hide=self.panel or self.grassMode or self.action>0
+ local uid=0
+ if not self.panel and (self.action==1 or self.action==2 or self.action==4) then
+  local r=self:aim(w);uid=r and r.uid or 0;self.aimName=r and A.catalog[r.i][1] or nil
+ end
+ if uid~=self.aimUid and set("aim_uid",uid) then self.aimUid=uid end
  if hide and self.hiddenGhost then return end
  self.hiddenGhost=hide
- local ok,err=pcall(self.preview,self,not hide and self:target(w) or nil,hide)
- if not ok then log("PREVIEW failed: "..tostring(err));self:stop() end
+ local anchor=self.anchor
+ local key=table.concat({hide and 1 or 0,w.valid,math.floor(w.x/20),math.floor(w.y/20),math.floor(w.z/20),self.index,self.grid,self.yaw,self.offset,self.line and 1 or 0,anchor and anchor.x or 0,anchor and anchor.y or 0},":")
+ if key==self.previewKey and self.previewTick and w.tick>=self.previewTick and w.tick-self.previewTick<4 then return end
+ self.previewKey=key;self.previewTick=w.tick
+ local ok,shown=pcall(self.preview,self,not hide and self:target(w) or nil,hide)
+ local state=hide and 0 or (ok and shown and 1 or -1)
+ if state~=self.previewState then self.previewState=state;log("PREVIEW state="..state) end
+ set("preview",state)
+ if not ok then
+  -- Keep the editor alive but never permit a blind placement.
+  self.shown=nil;self.ghostKey=nil;log("PREVIEW failed: "..tostring(shown))
+ end
 end
 function B:draw()
  if not self.active or not A:isBuilding() then return end
  local function row(i,s,on)
   System.DrawText(32,62+i*24,s,2,on and 1 or .8,on and .88 or .9,on and .45 or 1,1)
  end
- if self.action==3 then return end
+ if self.action==3 and not self.catalogOpen then return end
  if self.grassMode and not self.panel then return end
  local c=A.catalog[self.index]
  if not self.panel then
+  if self.action==1 or self.action==2 or self.action==4 then row(0,self.aimName and ("Target: "..self.aimName.." #"..self.aimUid) or "Aim at an owned Architect object",self.aimUid>0) end
   if self.action==0 then row(0,string.format("%s   %.0f°   grid %.1f   Z %+.1f   %s",c[1],self.yaw*180/math.pi,self.grid,self.offset,self.line and (self.anchor and "LINE B" or "LINE A") or ""),true) end
   return
  end
- if self.panel then
+ if self.catalogOpen then
   row(3,"Search: "..self.query.." | Up/Down / Enter | Tab",true)
   local first=math.floor((self.cursor-1)/8)*8+1
   for j=first,math.min(first+7,#self.matches) do local k=self.matches[j];local v=A.catalog[k];row(4+j-first,(j==self.cursor and "> " or "  ")..k.." "..v[1].." | "..v[4],j==self.cursor) end

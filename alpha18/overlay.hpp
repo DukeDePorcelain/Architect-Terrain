@@ -103,7 +103,7 @@ public:
    if(displayed&&hash==lastHash&&!report)return;
    auto begin=std::chrono::steady_clock::now();
    auto bounds=at::overlay_bounds(w,h,f.hit,f.points,f.visible,f.anchors,f.anchorVisible,f.flightLine[0]?178:98,false,f.hud);
-   if(f.hud&&f.palette&&!f.catalog){bounds.left=0;bounds.top=0;bounds.right=std::max(bounds.right,std::min(w,640));bounds.bottom=std::max(bounds.bottom,std::min(h,272));}
+   if(f.hud&&f.palette&&!f.catalog){bounds.left=0;bounds.top=0;bounds.right=std::max(bounds.right,std::min(w,640));bounds.bottom=std::max(bounds.bottom,std::min(h,menu::bottom(h,f.page)+20));}
    if(f.cursor){int x=int(f.pointer.x*(w-1)),y=int(f.pointer.y*(h-1));bounds.left=std::min(bounds.left,std::max(0,x-3));bounds.top=std::min(bounds.top,std::max(0,y-3));bounds.right=std::max(bounds.right,std::min(w,x+15));bounds.bottom=std::max(bounds.bottom,std::min(h,y+17));}
    if(bounds.left>=bounds.right||bounds.top>=bounds.bottom){hide();return;}
    int bw=bounds.width(),bh=bounds.height();
@@ -112,7 +112,7 @@ public:
    // 32-bit top-down BGRA DIB, fully transparent except actual drawn pixels.
    const size_t count=size_t(bw)*bh;
    memset(pixels,0,count*sizeof(*pixels));
-   RECT panel{16,16,std::min(w-16,616),f.palette&&!f.catalog?std::min(h-4,252):54};
+   RECT panel{16,16,std::min(w-16,616),f.palette&&!f.catalog?menu::bottom(h,f.page):54};
    const auto fill=[&](RECT r,COLORREF color){auto br=CreateSolidBrush(color);if(br){FillRect(surface,&r,br);DeleteObject(br);}};
    if(f.hud)fill(panel,RGB(23,30,34));
    SetBkMode(surface,TRANSPARENT);
@@ -122,10 +122,10 @@ public:
    if(f.hud){SetTextColor(surface,RGB(235,240,229));DrawTextW(surface,f.title,-1,&bar,flags);}
    if(f.hud&&f.palette&&!f.catalog){
     const int left=24,right=panel.right-8,top=55,bottom=panel.bottom-7;
-    const int hover=f.cursor?menu::screen_hit(f.pointer.x,f.pointer.y,w,h):-1;
-    for(int i=0;i<15;i++){
+    const int hover=f.cursor?menu::screen_hit(f.pointer.x,f.pointer.y,w,h,f.page):-1;
+    for(int i=0;i<menu::rows(f.page)*3;i++){
      int col=i%3,row=i/3;
-     RECT tile{left+(right-left)*col/3,top+(bottom-top)*row/5,left+(right-left)*(col+1)/3-3,top+(bottom-top)*(row+1)/5-3};
+     RECT tile{left+(right-left)*col/3,top+(bottom-top)*row/menu::rows(f.page),left+(right-left)*(col+1)/3-3,top+(bottom-top)*(row+1)/menu::rows(f.page)-3};
      const bool on=i==(f.page==2?1:f.page)||i==f.selected;
      fill(tile,i==hover?RGB(76,99,102):on?RGB(35,91,77):RGB(39,49,54));
      SetTextColor(surface,i==8&&f.page==1?RGB(255,154,136):on?RGB(169,255,209):RGB(235,238,230));

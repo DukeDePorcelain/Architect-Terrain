@@ -4,7 +4,7 @@
 #include <cstdlib>
 #define CHECK(v) do{if(!(v)){std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#v);std::abort();}}while(0)
 int main(){
- for(int i=0;i<15;i++){CHECK(menu::hit((i%3+.5)/3,(i/3+.5)/5)==i);for(int j=0;j<3;j++)CHECK(*menu::label(j,i));}CHECK(menu::hit(1,0)==-1);
+ for(int j=0;j<3;j++)for(int i=0;i<menu::rows(j)*3;i++){CHECK(menu::hit((i%3+.5)/3,(i/3+.5)/menu::rows(j),j)==i);CHECK(*menu::label(j,i));}CHECK(menu::hit(1,0)==-1);
  using namespace grass;
  Wire house{Building,20000,20000,10000,3000,6000,1571};
  Wire paint{Hide,20000,20000,10000,10000,10000,0};

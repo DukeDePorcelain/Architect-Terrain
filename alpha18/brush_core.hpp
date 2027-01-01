@@ -97,8 +97,12 @@ public:
   if(it!=tracked.end()){
    Tracked&t=*it->second;const bool format=t.base==v.n.base&&t.step==v.n.step;
    if(format&&same_heights(v.w,t.expected)){t.expected=v.w;return true;}
+   if(format&&same_heights(v.w,t.baseline)){
+    // Persistent profiles verify and replay the original sector before any edit.
+    // Keep the action IDs across ordinary streaming, not an external height conflict.
+    if(!editGuard)purge(key);t.baseline=t.expected=v.w;return true;
+   }
    purge(key);
-   if(format&&same_heights(v.w,t.baseline)){t.baseline=t.expected=v.w;return true;}
    tracked.erase(it);
   }
   return compare_node(v.n,io.layout(),key/Side,key%Side,v.w.data()).pass(v.n.step);
@@ -363,7 +367,7 @@ public:
  }
 
 private:
- template<class Io> Result step_history(Io&io,std::vector<History>&source,std::vector<History>&target,bool reverse,const Refresh&refresh){
+ template<class Io> Result step_history(Io&io,std::vector<History>&source,std::vector<History>&target,bool reverse,const Refresh&refresh,unsigned expected=0){
   Result r;purgedCount=0;
   auto done=[&](Status s,const char*why){r.status=s;r.why=why;r.purged=purgedCount;return r;};
   if(lockedFlag)return done(Status::Locked,"editor locked");
@@ -371,6 +375,7 @@ private:
   // Loading can purge entries, so restart until the top stroke is stable.
   for(;;){
    if(source.empty())return done(Status::Empty,"history empty");
+   if(expected&&source.back().group!=expected)return done(Status::Refused,"history identity changed");
    views.clear();const unsigned before=purgedCount;bool available=true;
    std::vector<int> keys;for(auto&e:source.back())if(keys.empty()||keys.back()!=e.key)keys.push_back(e.key);
    for(int k:keys)if(!view(io,views,k)){available=false;break;}
@@ -386,8 +391,8 @@ private:
   return done(status,status==Status::Ok?"ok":status==Status::Conflict?"sector changed":status==Status::Failed?"write failed, restored":status==Status::RefreshRefused?"refresh preflight refused, heights restored":"write/verify failed");
  }
 public:
- template<class Io> Result undo(Io&io,const Refresh&refresh={}){return step_history(io,undoStack,redoStack,true,refresh);}
- template<class Io> Result redo(Io&io,const Refresh&refresh={}){return step_history(io,redoStack,undoStack,false,refresh);}
+ template<class Io> Result undo(Io&io,const Refresh&refresh={},unsigned expected=0){return step_history(io,undoStack,redoStack,true,refresh,expected); }
+ template<class Io> Result redo(Io&io,const Refresh&refresh={},unsigned expected=0){return step_history(io,redoStack,undoStack,false,refresh,expected); }
 
  // Used on the render thread right before mesh invalidation.
  template<class Io> bool still_expected(Io&io,const std::vector<int>&keys){

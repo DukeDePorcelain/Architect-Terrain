@@ -85,7 +85,7 @@ int main(){
  // Capturing Undo and Redo must update file, not just memory.
  auto redo=second.redo(b);CHECK(redo.status==Status::Ok&&p.capture(second,redo)&&encode(p)==resetBytes&&same_as(b,resetState));
  // Reload a sector after a live edit. Persistent guard refuses new edits,
- // clears stale history as a unit, then replay restores the saved version.
+ // retains verified history identity, then replay restores the saved version.
  b.world.erase(K);b.sector(K);auto n=b.puts;
  CHECK(second.stroke(b,CX,TestCenterY,3,.25).status!=Status::Ok&&b.puts==n);
  CHECK(restore_all(b,second,p)>0);

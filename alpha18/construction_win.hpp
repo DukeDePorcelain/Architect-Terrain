@@ -25,7 +25,7 @@ static std::atomic<bool> needsTick{false};
 static Find find_fn=nullptr;static Register register_fn=nullptr;
 static uintptr_t console=0,base=0;
 static uint64_t last=0;
-static int ticks=0;
+static int ticks=0,previewState=0,aimUid=0;
 static std::array<int,Count> sentValues{};bool sentValid=false;
 static std::array<uintptr_t,Count> objects{};
 static bool anchors_ok(uintptr_t b){
@@ -40,11 +40,11 @@ static bool wanted(){return needsTick.load();}
 static bool begin(uint64_t now,int epoch=0){
  std::lock_guard<std::mutex> l(mutex);
  if(!supported||failed)return false;
- channel.start(now);target={};target.epoch=epoch;needsTick=true;return true;
+ channel.start(now);previewState=aimUid=0;target={};target.epoch=epoch;needsTick=true;return true;
 }
 static void stop(){std::lock_guard<std::mutex> l(mutex);channel.stop();target={};}
-struct Status{bool supported,ready,busy,fault;int result,session,sequence;Completion completed;};
-static Status status(){std::lock_guard<std::mutex> l(mutex);return {supported&&!failed,channel.ready(),channel.busy(),channel.fault()||failed,channel.result(),channel.session(),channel.sequence(),channel.completion()};}
+struct Status{bool supported,ready,busy,fault;int result,session,sequence;Completion completed;int preview,aimUid;};
+static Status status(){std::lock_guard<std::mutex> l(mutex);return {supported&&!failed,channel.ready(),channel.busy(),channel.fault()||failed,channel.result(),channel.session(),channel.sequence(),channel.completion(),previewState,aimUid};}
 static void update(Target t,uint64_t now){std::lock_guard<std::mutex> l(mutex);target=t;channel.pulse(now);}
 static bool command(int op,int arg,Target t,uint64_t now){
  std::lock_guard<std::mutex> l(mutex);return channel.send(op,arg,t,now);
@@ -89,8 +89,8 @@ static void main_tick(){
  bool capture=state==13&&freecam::active.load()&&freecam::lease()&&
    now>=freecam::lastApplied.load()&&now-freecam::lastApplied.load()<500;
  if(!capture||!channel.live(now)){sentValid=false;store(Active,0);channel.stop();needsTick=false;return;}
- int ready=0,ack=0,result=0,reason=0;if(!load(Ready,ready)||!load(Ack,ack)||!load(Result,result)||!load(Reason,reason)){store(Active,0);channel.stop();return;}
- channel.observe(ready,ack,result,now,reason);
+ int ready=0,ack=0,result=0,reason=0,receipt=0;if(!load(Ready,ready)||!load(Ack,ack)||!load(Result,result)||!load(Reason,reason)||!load(Receipt,receipt)||!load(PreviewState,previewState)||!load(AimUid,aimUid)){store(Active,0);channel.stop();return;}
+ channel.observe(ready,ack,result,now,reason,receipt);
  if(ticks>=16000000)ticks=0;
  auto values=channel.wire(target,++ticks,now);
  if(!values[Active]){store(Active,0);needsTick=false;return;}

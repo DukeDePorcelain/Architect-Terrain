@@ -22,6 +22,8 @@
 #include "brush_core.hpp"
 #include "overlay.hpp"
 #include "profile_io.hpp"
+#include "global_history.hpp"
+#include "editor_settings.hpp"
 static_assert(sizeof(void*)==8,"Windows x64 only");
 static HMODULE self=nullptr;
 
@@ -112,7 +114,7 @@ enum class Action { Stroke, Undo, Redo, Replay };
 struct Job { brush::Editor*editor=nullptr;GameIo*io=nullptr;Action action=Action::Stroke;
  int cx=0,cy=0,radius=0;brush::Tool tool{};
  const brush::Stroke* patch=nullptr;brush::ViewGuard replayGuard{};
- HWND captureWindow=nullptr;bool mouseHeld=false;uint64_t deadline=0;at::Camera aimCamera{};flight::PanelPoint aimPointer{}; };
+ HWND captureWindow=nullptr;bool mouseHeld=false;uint64_t deadline=0;at::Camera aimCamera{};flight::PanelPoint aimPointer{};unsigned expectedGroup=0; };
 struct Outcome { brush::Result result{}; Sphere sphere{}; vegetation::Stats veg{};
  bool invoked=false; };
 static uintptr_t base=0;
@@ -184,8 +186,8 @@ static __declspec(noinline) void frame(void* p,uint32_t a,uint32_t b,void* c){
   outcome.veg=vegetation::request(*job.io,cvar,r,vegetationEnabled);
   return true;
  };
- if(job.action==Action::Undo)outcome.result=job.editor->undo(*job.io,applyNative);
- else if(job.action==Action::Redo)outcome.result=job.editor->redo(*job.io,applyNative);
+ if(job.action==Action::Undo)outcome.result=job.editor->undo(*job.io,applyNative,job.expectedGroup);
+ else if(job.action==Action::Redo)outcome.result=job.editor->redo(*job.io,applyNative,job.expectedGroup);
  else if(job.action==Action::Replay&&job.patch)outcome.result=job.editor->replay(*job.io,*job.patch,job.replayGuard,applyNative);
  else outcome.result=job.editor->apply(*job.io,job.cx,job.cy,job.radius,job.tool,applyNative);
  if(outcome.invoked&&outcome.result.status==brush::Status::Ok)try{
@@ -255,13 +257,13 @@ static DWORD WINAPI run(void*){
  const persistence::fs::path gameBin(std::wstring(path,slash-path));
  // Rev4's actual game log had zero accelerated waits. Keep that proven
  // nonblocking behaviour as the default. Explicit opt-in is experimental.
- if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha18Rev5.enable_wait"))return 0;
+ if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha18Rev6.enable_wait"))return 0;
  merged_sync::allowAcceleration=GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES;
  if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha16.no_wait"))return 0;
  if(GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES)merged_sync::allowAcceleration=false;
- if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha18Rev5.log"))return 0;
+ if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha18Rev6.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain Alpha18 Rev5 Final Polish | construction and flight editor | Alpha16 persistent terrain profiles\n");fflush(f);
+ fprintf(f,"Architect Terrain Alpha18 Rev6 Professional Editor | construction and flight editor | Alpha16 persistent terrain profiles\n");fflush(f);
  Runtime rt{};
  for(int i=0;i<120&&!rt.base;++i){rt.base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!rt.base)Sleep(1000);}
  if(!rt.base||!verify_build(f,rt.base)){fprintf(f,"STOP unsupported game\n");fclose(f);return 0;}
@@ -280,7 +282,7 @@ static DWORD WINAPI run(void*){
  grass_bridge::init(rt.base);
  fprintf(f,"GRASS bridge=%s\n",grass_bridge::wanted()?"PASS":"disabled");
  fprintf(f,"CONSTRUCTION console anchors=%s\n",construction_bridge::status().supported?"PASS":"FAIL");
- fprintf(f,"READY Rev5 Ctrl+Shift+F9 editor; RMB look; Tab menu; Ctrl+Z/Y/S; Esc exit\n");fflush(f);
+ fprintf(f,"READY Rev6 Ctrl+Shift+F9 editor; RMB look; Tab menu; Ctrl+Z/Y/S; Esc exit\n");fflush(f);
 
  brush::Editor editor;brush::Controls controls;Layout prior{};bool had=false,enabled=false;
  persistence::Scheduler scheduler;
@@ -297,17 +299,30 @@ static DWORD WINAPI run(void*){
   else {saveFailed=true;fprintf(f,"SAVE failed; editing suspended; retry scheduled\n");nextSave=GetTickCount64()+2000;}
   fflush(f);
  };
- int radius=4,strength=3;
+ const auto settingsPath=gameBin/"ArchitectTerrainAlpha18Rev6.settings";
+ editor_settings::Values savedSettings{};
+ persistence::Bytes settingsBytes;
+ bool settingsWritable=persistence::kind(settingsPath)==persistence::PathKind::Missing;
+ if(!settingsWritable&&persistence::read_bytes(settingsPath,settingsBytes,20))settingsWritable=editor_settings::decode(settingsBytes,savedSettings);
+ if(!settingsWritable)fprintf(f,"SETTINGS ignored malformed or inaccessible file; defaults only\n");
+ int radius=savedSettings.radius,strength=savedSettings.strength;
+ controls.mode=static_cast<brush::Mode>(savedSettings.mode);
+ {std::lock_guard<std::mutex> l(freecam::poseGuard);freecam::pose.speed=savedSettings.speed;}
+ uint64_t nextSettings=0;
  bool openMenu=false,catalog=false,blockClick=true,grassRestore=false,pendingPick=false;
  int pickAction=0;
  bool building=false,buildChordWas=false,buildMouseWas=true;
  bool suspended=false,resumeMenu=false,resumeBuild=false,strokeHeld=false;
  bool sessionBuild=false,cancelTerrain=false,cancelBuild=false,cancelSent=false,returnToTerrain=false;
  bool shortcutUndo=false,shortcutRedo=false,shortcutSave=false;
+ unified::History timeline;
+ bool sessionStarted=false,remotePending=false,remoteSent=false,remoteRedo=false,historyPartial=false,bridgeHistoryPause=false;
+ unified::Entry remoteEntry{},partialEntry{};
+ bool partialRedo=false;uint64_t remoteReadyUntil=0;
  unsigned historyGroup=0;bool groupRedo=false;
- int editEpoch=0;uint64_t confirmUntil=0,cancelReadyUntil=0;
+ int editEpoch=0;uint64_t confirmUntil=0,cancelReadyUntil=0,nextBridgeRetry=0,cancelRetryAt=0;
  uint64_t perfStart=GetTickCount64(),loopTotal=0,loopMax=0;unsigned loopCount=0;
- bool buildKeys[256]{}; uint64_t buildEvent=0;bool buildReadyWas=false,grassTool=false;
+ bool buildKeys[256]{}; uint64_t buildEvent=0,uiBuildEvent=0;bool buildReadyWas=false,grassTool=false;
  static constexpr int buildSpecial[]={VK_BACK,VK_DELETE,VK_UP,VK_DOWN,VK_RETURN,VK_SPACE,VK_OEM_MINUS,VK_RBUTTON,VK_PRIOR,VK_NEXT};
  auto buildEachKey=[&](auto fn){for(int k='A';k<='Z';k++)fn(k);for(int k='0';k<='9';k++)fn(k);for(int k:buildSpecial)fn(k);};
  flight::StampGate stamp;bool tabWas=false,escapeWas=false,paletteMouseWas=true;
@@ -318,19 +333,38 @@ static DWORD WINAPI run(void*){
  auto logCompletion=[&](const construction::Completion&ack){
   if(ack.event==buildEvent)return;
   buildEvent=ack.event;
-  fprintf(f,"CONSTRUCTION ack session=%d seq=%d op=%d result=%d reason=%d%s\n",ack.packet.session,ack.packet.seq,ack.packet.op,ack.result,ack.reason,ack.result==-2?" timeout":ack.result==-3?" canceled-unconfirmed":"");
+  using namespace construction;
+  fprintf(f,"CONSTRUCTION ack session=%d seq=%d op=%d result=%d reason=%d receipt=%d%s\n",ack.packet.session,ack.packet.seq,ack.packet.op,ack.result,ack.reason,ack.receipt,ack.result==-2?" timeout":ack.result==-3?" canceled-unconfirmed":"");
+  const int op=ack.packet.op;
+  if(op==construction::Undo||op==construction::Redo){
+   if(remotePending&&remoteSent){
+    if(ack.result==1&&ack.packet.arg==int(remoteEntry.id)&&op==(remoteRedo?construction::Redo:construction::Undo)&&ack.receipt==int(remoteEntry.id)&&timeline.finish(remoteRedo,remoteEntry))
+     say(remoteRedo?L"Повторено строительство / трава":L"Отменено строительство / трава");
+    else if(ack.result==1||ack.result==-2||ack.result==-3||ack.receipt>0||ack.reason==1){timeline.block();say(L"История не подтверждена — используйте отмену сессии");}
+    else say(L"Отмена объекта отклонена — проверьте доступность объекта");
+    remotePending=remoteSent=false;
+   }else if(ack.result==1||ack.receipt>0)timeline.block();
+  }else if(op==Place||op==Delete||op==GrassHide||op==GrassRestore){
+   if(ack.result==1&&ack.receipt>0)timeline.record({unified::Domain::Scene,unsigned(ack.receipt)});
+   else if(ack.result==-2||ack.result==-3||ack.receipt>0||(op==Delete&&ack.result==1)){timeline.block();say(L"Изменение не подтверждено — отмените сессию");}
+  }
+  fprintf(f,"HISTORY undo=%zu redo=%zu blocked=%d\n",timeline.undo_size(),timeline.redo_size(),int(timeline.blocked()));
  };
- int grassStatusWas=-2,grassAppliedWas=-1,grassLuaWas=-100,grassDesiredWas=-1;unsigned grassReceivedWas=0;
+ auto resetWorldHistory=[&](){timeline.clear();sessionStarted=false;sessionBuild=false;remotePending=remoteSent=historyPartial=bridgeHistoryPause=false;historyGroup=0;cancelTerrain=cancelBuild=cancelSent=false;};
+ auto finishSession=[&](){editor.clear_history();timeline.clear();historyPartial=false;remotePending=remoteSent=false;historyGroup=0;say(L"Session rolled back");fprintf(f,"SESSION rollback complete epoch=%d\n",editEpoch);};
+ int grassStatusWas=-2,grassAppliedWas=-1,grassLuaWas=-100,grassDesiredWas=-1,previewWas=-99,aimWas=-1;unsigned grassReceivedWas=0;
  for(;;){
   if((uintptr_t)GetModuleHandleW(L"WHGame.dll")!=rt.base){fprintf(f,"STOP WHGame changed\n");break;}
   overlay.pump();RECT rect{};HWND window=nullptr;const bool focused=overlay.target(rect,window);
   const uint64_t now=GetTickCount64();
   bool fire[KeyCount]{};
+  logCompletion(construction_bridge::status().completed);
+  if(!building&&!remotePending&&!cancelBuild&&construction_bridge::wanted())construction_bridge::stop();
   // Never apply a held chord just because the game regained foreground.
   if(!focused){
-   if(enabled&&!suspended){suspended=true;resumeMenu=freecam::panel.load()||openMenu;resumeBuild=building;pickAction=0;saveProfile();fprintf(f,"FOCUS suspended menu=%d build=%d\n",int(resumeMenu),int(resumeBuild));}
+   if(enabled&&!suspended){suspended=true;resumeMenu=freecam::panel.load()||openMenu;resumeBuild=building;saveProfile();fprintf(f,"FOCUS suspended menu=%d build=%d\n",int(resumeMenu),int(resumeBuild));}
    needRelease=true;freecam::stop();stamp.reset();editor.end_stroke();strokeHeld=false;paletteMouseWas=true;
-   if(building){building=false;construction_bridge::stop();if(cancelBuild){cancelBuild=cancelSent=false;fprintf(f,"SESSION rollback interrupted by focus change; retry explicitly\n");}}buildMouseWas=true;
+   if(building||remotePending||cancelBuild){building=false;bridgeHistoryPause=false;construction_bridge::stop();logCompletion(construction_bridge::status().completed);if(remotePending){remotePending=remoteSent=false;}if(cancelBuild){cancelBuild=cancelSent=false;fprintf(f,"SESSION rollback interrupted by focus change; retry explicitly\n");}}buildMouseWas=true;
   }
   if(focused){freecam::clientW=int(rect.right-rect.left);freecam::clientH=int(rect.bottom-rect.top);}
   freecam::pulse(focused?window:nullptr);
@@ -345,15 +379,16 @@ static DWORD WINAPI run(void*){
    else if(isDown&&repeats&&now>=repeatAt[i]){fire[i]=true;repeatAt[i]=now+(i==Apply||i==Lower?500:200);}
    wasDown[i]=isDown;
   }
+  if(confirmUntil&&now>confirmUntil)confirmUntil=0;
   if(dirty&&!profileFault&&now>=nextSave)saveProfile();
   if(enabled&&!cancelTerrain&&!cancelBuild&&fire[PauseRestore]){paused=!paused;fprintf(f,"RESTORE pause=%d\n",int(paused));say(paused?L"Profile restore paused (F3)":L"Profile restore resumed");}
-  if(fire[Toggle]&&!enabled){
+  if(fire[Toggle]&&!enabled&&!sessionStarted){
    if(dirty)saveProfile();bool checkpoint=false;
    if(!saveFailed&&!profileFault)try{checkpoint=store.checkpoint(profile);}catch(...){checkpoint=false;}
    if(!checkpoint){fire[Toggle]=false;say(L"Profile checkpoint refused - editor unavailable");fprintf(f,"SESSION checkpoint refused\n");}
   }
   if(fire[Toggle]){enabled=!enabled;
-   if(enabled){sessionBaseline=profile;fprintf(f,"SESSION checkpoint generation=%llu records=%zu\n",(unsigned long long)profile.generation,profile.count());cancelPatches.clear();cancelIndex=0;editor.clear_history();++editEpoch;if(editEpoch<=0||editEpoch>16000000)editEpoch=1;sessionBuild=false;cancelTerrain=cancelBuild=cancelSent=false;historyGroup=0;confirmUntil=0;}
+   if(enabled&&!sessionStarted){sessionStarted=true;sessionBaseline=profile;fprintf(f,"SESSION checkpoint generation=%llu records=%zu\n",(unsigned long long)profile.generation,profile.count());cancelPatches.clear();cancelIndex=0;editor.clear_history();timeline.clear();++editEpoch;if(editEpoch<=0||editEpoch>16000000)editEpoch=1;sessionBuild=false;cancelTerrain=cancelBuild=cancelSent=false;historyGroup=0;confirmUntil=0;}
    else saveProfile();if(!enabled){freecam::stop();stamp.reset();}fprintf(f,"BRUSH MODE %d\n",int(enabled));say(enabled?L"Brush mode ON":L"Ctrl+Shift+F9: brush mode");}
   if(enabled&&!cancelTerrain&&!cancelBuild&&fire[RadiusUp])radius=std::min(brush::MaxRadius,radius+1);
   if(enabled&&!cancelTerrain&&!cancelBuild&&fire[RadiusDown])radius=std::max(brush::MinRadius,radius-1);
@@ -363,23 +398,24 @@ static DWORD WINAPI run(void*){
   GameIo io{rt,{},{}};
   const bool world=rt.current(io.l);
   if(world){
-   if(had&&!same(prior,io.l)){enabled=false;suspended=false;resumeBuild=false;cancelTerrain=cancelBuild=cancelSent=false;historyGroup=0;saveProfile();freecam::stop();stamp.reset();merged_sync::reset();scheduler.reset();controls.reset();if(!editor.locked())editor.reset();fprintf(f,"WORLD changed: targets cleared\n");say(L"World reloaded - targets cleared");}
+   if(had&&!same(prior,io.l)){construction_bridge::stop();logCompletion(construction_bridge::status().completed);resetWorldHistory();building=false;enabled=false;suspended=false;resumeBuild=false;cancelTerrain=cancelBuild=cancelSent=false;historyGroup=0;saveProfile();freecam::stop();stamp.reset();merged_sync::reset();scheduler.reset();controls.reset();if(!editor.locked())editor.reset();fprintf(f,"WORLD changed: targets cleared\n");say(L"World reloaded - targets cleared");}
    prior=io.l;had=true;
   }else if(had){
    uintptr_t sys=0;int state=-1;
-   if(system_read(rt.base,sys,state)&&state!=13){enabled=false;suspended=false;resumeBuild=false;saveProfile();merged_sync::reset();scheduler.reset();controls.reset();if(!editor.locked())editor.reset();had=false;}
+   if(system_read(rt.base,sys,state)&&state!=13){construction_bridge::stop();logCompletion(construction_bridge::status().completed);resetWorldHistory();building=false;enabled=false;suspended=false;resumeBuild=false;saveProfile();merged_sync::reset();scheduler.reset();controls.reset();if(!editor.locked())editor.reset();had=false;}
   }
   // A transient terrain read must not silently close a same-world editor.
   // Stop real input and writes first; reacquire the checked world/camera.
   if(!world&&enabled&&had&&!suspended){
    suspended=true;resumeMenu=freecam::panel.load()||openMenu;resumeBuild=building;needRelease=true;saveProfile();
    freecam::stop();stamp.reset();editor.end_stroke();strokeHeld=false;
-   if(building){building=false;construction_bridge::stop();if(cancelBuild)cancelBuild=cancelSent=false;}
+   if(building||remotePending||cancelBuild){building=false;bridgeHistoryPause=false;construction_bridge::stop();logCompletion(construction_bridge::status().completed);if(remotePending){remotePending=remoteSent=false;}if(cancelBuild)cancelBuild=cancelSent=false;}
    fprintf(f,"WORLD transient suspension\n");
   }
   const bool esc=focused&&down(VK_ESCAPE);
   if(esc||(!world&&!suspended)||!enabled){
    if(enabled){saveProfile();fprintf(f,"EDITOR exit pendingGrassCells=%u\n",merged_sync::pendingCells.load());}suspended=false;resumeBuild=false;cancelTerrain=cancelBuild=cancelSent=false;historyGroup=0;
+   if(remotePending||building){bridgeHistoryPause=false;construction_bridge::stop();logCompletion(construction_bridge::status().completed);remotePending=remoteSent=false;}
    enabled=false;openMenu=catalog=pendingPick=grassTool=false;pickAction=0;blockClick=true;
   }else if(suspended&&world&&focused&&!needRelease){
    if(freecam::start(window,true)){suspended=false;openMenu=resumeMenu;flightStarted=now;blockClick=true;paletteMouseWas=true;fprintf(f,"FOCUS resumed\n");}
@@ -397,7 +433,7 @@ static DWORD WINAPI run(void*){
    freecam::stop();enabled=false;stamp.reset();say(L"Flight lost native camera callback - controls returned");fprintf(f,"FLIGHT timeout\n");flying=freecam::status();
   }
   const bool buildChord=focused&&!needRelease&&chord('B');
-  if(buildChord&&!buildChordWas&&!catalog&&flying.active&&world&&enabled&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!construction_bridge::status().busy){
+  if(buildChord&&!buildChordWas&&!catalog&&flying.active&&world&&enabled&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending&&!construction_bridge::status().busy){
    catalog=pendingPick=false;pickAction=0;blockClick=true;if(building){grassTool=false;building=false;construction_bridge::stop();say(L"Terrain mode");}
    else if(!profileFault&&!saveFailed&&construction_bridge::begin(now,editEpoch)){grassTool=false;building=true;sessionBuild=true;say(L"Construction: waiting for Lua bridge");}
    else say(L"Construction unavailable: console anchor/ownership refused");
@@ -405,9 +441,16 @@ static DWORD WINAPI run(void*){
    fprintf(f,"CONSTRUCTION mode=%d\n",int(building));
   }
   buildChordWas=buildChord;
-  if(building&&(!flying.active||!world||!focused||!enabled||profileFault||saveFailed)){building=grassTool=catalog=false;pickAction=0;blockClick=true;construction_bridge::stop();buildMouseWas=true;stamp.reset();}
-  const bool tab=focused&&!needRelease&&!down(VK_MENU)&&!down(VK_CONTROL)&&down(VK_TAB);
-  if(flying.active&&tab&&!tabWas&&!cancelTerrain&&!cancelBuild&&!historyGroup){freecam::panel=catalog||!freecam::panel.load();catalog=false;blockClick=true;paletteMouseWas=true;stamp.reset();flying=freecam::status();}
+  if((building||remotePending)&&(!flying.active||!world||!focused||!enabled||profileFault||saveFailed)){building=grassTool=catalog=false;pickAction=0;blockClick=true;construction_bridge::stop();logCompletion(construction_bridge::status().completed);remotePending=remoteSent=false;buildMouseWas=true;stamp.reset();}
+  if(building&&!historyGroup&&!remotePending&&!cancelBuild&&flying.active&&focused&&world&&enabled&&now>=nextBridgeRetry){
+   const auto state=construction_bridge::status();
+   if(bridgeHistoryPause||(!state.fault&&!state.busy&&!construction_bridge::wanted())){
+    nextBridgeRetry=now+1000;bridgeHistoryPause=false;
+    if(!construction_bridge::begin(now,editEpoch))say(L"Строительный мост недоступен");
+   }
+  }
+    const bool tab=focused&&!needRelease&&!down(VK_MENU)&&!down(VK_CONTROL)&&down(VK_TAB);
+  if(flying.active&&tab&&!tabWas&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending){freecam::panel=catalog||!freecam::panel.load();catalog=false;blockClick=true;paletteMouseWas=true;stamp.reset();flying=freecam::status();}
   tabWas=tab;
   const bool speedUp=focused&&down(VK_OEM_PLUS),speedDown=focused&&down(VK_OEM_MINUS);
   if(flying.active&&!catalog&&speedUp&&!speedUpWas)freecam::add_bounded(freecam::speedDelta,1,6);
@@ -417,7 +460,8 @@ static DWORD WINAPI run(void*){
   const bool looking=focused&&down(VK_RBUTTON);
   const bool mouse=focused&&!needRelease&&!looking&&!down(VK_CONTROL)&&!down(VK_MENU)&&(down(VK_LBUTTON)||freecam::leftButton.load());
   const int w=int(rect.right-rect.left),h=int(rect.bottom-rect.top);
-  const bool overMenu=flying.panel&&!catalog&&menu::screen_panel(flying.pointer.x,flying.pointer.y,w,h);
+  const int menuPage=building?(grassTool?2:1):0;
+  const bool overMenu=flying.panel&&!catalog&&menu::screen_panel(flying.pointer.x,flying.pointer.y,w,h,menuPage);
   const bool overUi=overMenu||catalog;
   freecam::typing=catalog;
   if(flying.active&&!catalog){
@@ -426,8 +470,8 @@ static DWORD WINAPI run(void*){
   }else{freecam::brushDelta=0;freecam::strengthDelta=0;}
   const bool ctrl=focused&&!needRelease&&down(VK_CONTROL)&&!down(VK_MENU)&&!catalog;
   const bool uz=ctrl&&down('Z'),ry=ctrl&&down('Y'),ss=ctrl&&down('S');
-  if(flying.active&&!cancelTerrain&&!cancelBuild&&!historyGroup&&uz&&!shortcutUndo)fire[Undo]=true;
-  if(flying.active&&!cancelTerrain&&!cancelBuild&&!historyGroup&&ry&&!shortcutRedo)fire[Redo]=true;
+  if(flying.active&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending&&uz&&!shortcutUndo)fire[Undo]=true;
+  if(flying.active&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending&&ry&&!shortcutRedo)fire[Redo]=true;
   if(flying.active&&ss&&!shortcutSave){saveProfile();say(saveFailed?L"Save failed":construction_bridge::status().busy?L"Terrain saved; construction pending":L"Profile saved");}
   shortcutUndo=uz;shortcutRedo=ry;shortcutSave=ss;
   if(strokeHeld&&(!mouse||looking)){editor.end_stroke();strokeHeld=false;saveProfile();}
@@ -436,16 +480,16 @@ static DWORD WINAPI run(void*){
   int directTool=-1;
   for(int i=0;i<6;i++){
    bool held=focused&&down('1'+i);
-   if(flying.active&&!needRelease&&!catalog&&!looking&&!cancelTerrain&&!cancelBuild&&!historyGroup&&held&&!digitsWas[i]&&!down(VK_CONTROL)&&!down(VK_MENU)){
-    if(i==0&&!construction_bridge::status().busy){if(building)construction_bridge::stop();building=grassTool=false;pickAction=0;stamp.reset();}
+   if(flying.active&&!needRelease&&!catalog&&!looking&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending&&held&&!digitsWas[i]&&!down(VK_CONTROL)&&!down(VK_MENU)){
+    if(i==0&&!construction_bridge::status().busy){if(building)construction_bridge::stop();bridgeHistoryPause=false;building=grassTool=false;pickAction=0;stamp.reset();}
     else if(i==1&&!building&&!saveFailed&&!profileFault&&construction_bridge::begin(now,editEpoch)){building=true;sessionBuild=true;grassTool=false;buildMouseWas=true;pickAction=0;stamp.reset();buildEachKey([&](int k){buildKeys[k]=down(k);});}
    }
    digitsWas[i]=held;
   }
-  if(!mouse&&!looking&&!down(VK_LBUTTON)&&!freecam::leftButton.load()&&!cancelTerrain&&!cancelBuild&&!historyGroup)blockClick=false;
+  if(!mouse&&!looking&&!down(VK_LBUTTON)&&!freecam::leftButton.load()&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending)blockClick=false;
   int menuOp=0,menuArg=0;
-  if(flying.active&&overMenu&&mouse&&!paletteMouseWas&&!blockClick&&!cancelTerrain&&!cancelBuild&&!historyGroup){
-   const int i=menu::screen_hit(flying.pointer.x,flying.pointer.y,w,h);
+  if(flying.active&&overMenu&&mouse&&!paletteMouseWas&&!blockClick&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending){
+   const int i=menu::screen_hit(flying.pointer.x,flying.pointer.y,w,h,menuPage);
    bool close=i==14;
    blockClick=true;stamp.reset();
    const auto state=construction_bridge::status();
@@ -453,16 +497,24 @@ static DWORD WINAPI run(void*){
    else if(i==2){
     if(now>confirmUntil){confirmUntil=now+5000;say(L"Click Cancel all again within 5 seconds");}
     else if(editor.locked()||profileFault||saveFailed||!persistence::session_delta(profile,sessionBaseline,cancelPatches)){confirmUntil=0;say(L"Session rollback refused: invalid profile");}
-    else {confirmUntil=0;cancelIndex=0;cancelTerrain=true;cancelBuild=false;returnToTerrain=!building;historyGroup=0;editor.clear_history();strokeHeld=false;saveProfile();if(building){construction_bridge::stop();building=false;}say(L"Rolling back this editing session");}
+    else {confirmUntil=0;cancelIndex=0;cancelRetryAt=0;cancelTerrain=true;cancelBuild=false;returnToTerrain=!building;historyGroup=0;timeline.block();editor.end_stroke();strokeHeld=false;saveProfile();if(building){construction_bridge::stop();building=false;}say(L"Rolling back this editing session");}
    }else if(i>=0&&i<2){
     pendingPick=false;pickAction=0;
-    if(i==0){if(building)construction_bridge::stop();building=grassTool=false;}
+    if(i==0){if(building)construction_bridge::stop();bridgeHistoryPause=false;building=grassTool=false;}
     else if(!profileFault&&!saveFailed&&(building||construction_bridge::begin(now,editEpoch))){
      building=true;sessionBuild=true;grassTool=false;grassRestore=false;
      buildEachKey([&](int k){buildKeys[k]=down(k);});
     }else say(L"Construction unavailable");
-   }else if((i==12||i==13)&&(!building||state.ready)){fire[i==12?Undo:Redo]=true;}
-   else if(i>=3&&i<=11){
+   }else if(i==12||i==13){fire[i==12?Undo:Redo]=true;}
+   else if(i>=15&&i<=17){
+    if(!building){
+     if(i==17){saveProfile();say(saveFailed?L"Save failed":L"Profile saved");}
+     else strength=std::clamp(strength+(i==15?-1:1),0,int(sizeof Strengths/sizeof*Strengths)-1);
+    }else if(!grassTool&&state.ready){
+     if(i==17)pickAction=4;
+     else{menuOp=construction::Height;menuArg=i==15?-1:1;}
+    }
+   }else if(i>=3&&i<=11){
     pendingPick=false;
     if(!building){
      if(i<=8){directTool=i-3;}
@@ -484,6 +536,24 @@ static DWORD WINAPI run(void*){
    }
    if(close){freecam::panel=false;flying=freecam::status();buildMouseWas=true;}
   }
+  // One chronological history, independent of the selected tab. Dispatch
+  // to the owning executor and require the exact committed action receipt.
+  if((fire[Undo]||fire[Redo])&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending&&enabled&&flying.active){
+   const bool redo=fire[Redo]&&!fire[Undo];auto entry=timeline.top(redo);
+   editor.end_stroke();strokeHeld=false;stamp.reset();blockClick=true;
+   if(timeline.blocked())say(L"История заблокирована — отмените сессию");
+   else if(construction_bridge::status().busy)say(L"Дождитесь подтверждения операции");
+   else if(historyPartial&&(!(entry==partialEntry)||redo!=partialRedo))say(L"Сначала завершите предыдущую отмену");
+   else if(!entry.id)say(redo?L"Нечего повторять":L"Нечего отменять");
+   else if(entry.domain==unified::Domain::Terrain){
+    if((redo?editor.redo_group():editor.undo_group())!=entry.id){timeline.block();say(L"История участка недоступна — отмените сессию");}
+    else{groupRedo=redo;historyGroup=entry.id;partialEntry=entry;partialRedo=redo;
+     if(building){construction_bridge::stop();bridgeHistoryPause=true;}}
+   }else if(building||construction_bridge::begin(now,editEpoch)){
+    remotePending=true;remoteSent=false;remoteRedo=redo;remoteEntry=entry;remoteReadyUntil=now+4000;
+   }else say(L"Строительный мост недоступен");
+  }
+  fire[Undo]=fire[Redo]=false;
   if(pendingPick&&!building&&flying.active&&!overUi&&mouse&&!blockClick){
    fire[controls.mode==brush::Mode::Slope?PickSlope:PickLevel]=true;
    pendingPick=false;blockClick=true;
@@ -501,7 +571,7 @@ static DWORD WINAPI run(void*){
   // Never compete with a user command, run at most one local 8m tile per
   // interval, and use the exact same main-render-thread native executor.
   bool anyCommand=false;for(bool key:wasDown)anyCommand=anyCommand||key;
-  anyCommand=anyCommand||building||cancelTerrain||cancelBuild||historyGroup||(flying.requested&&!flying.active)||
+  anyCommand=anyCommand||building||construction_bridge::status().busy||remotePending||cancelTerrain||cancelBuild||historyGroup||(flying.requested&&!flying.active)||
    (flying.active&&(mouse||looking||down('W')||down('A')||down('S')||down('D')||down('Q')||down('E')||directTool>=0));
   if(anyCommand)nextRestore=now+650;
   if(world&&focused&&!paused&&!dirty&&!profileFault&&!editor.locked()&&!anyCommand&&now>=nextRestore&&!profile.sectors.empty()){
@@ -536,38 +606,40 @@ static DWORD WINAPI run(void*){
    if(!flying.active||flightView)mismatchFrames=0;else ++mismatchFrames;
    if(flying.active&&!flightView&&mismatchFrames>=15&&now>=flightStarted+1500){freecam::stop();enabled=false;stamp.reset();say(L"Flight camera overwritten - disable other camera mods");fprintf(f,"FLIGHT lost camera ownership\n");}
    bool mouseStamp=false;
-   if(blockClick||pendingPick||buildChord||building||!flying.active||overUi||looking||profileFault||saveFailed||editor.locked()||directTool>=0||cancelTerrain||cancelBuild||historyGroup)stamp.reset();
+   if(blockClick||pendingPick||buildChord||building||!flying.active||overUi||looking||profileFault||saveFailed||editor.locked()||directTool>=0||cancelTerrain||cancelBuild||historyGroup||remotePending||historyPartial||timeline.blocked())stamp.reset();
    else if(flightView)mouseStamp=stamp.tick(mouse,true,now); // skip transient camera-read races without losing a held stroke
-   if(cameraOk&&!overUi&&!looking&&!cancelTerrain&&!cancelBuild)st=at::raycast(surface,cam.pos,flying.active?flight::cursor_ray(cam,flying.pointer.x,flying.pointer.y):cam.forward,100,hit);
+   if(cameraOk&&!overUi&&!looking&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending&&(!building||grassTool||pickAction==0))st=at::raycast(surface,cam.pos,flying.active?flight::cursor_ray(cam,flying.pointer.x,flying.pointer.y):cam.forward,100,hit);
    if(st==AT_OK){
     cx=int(std::lround(hit.p.x));cy=int(std::lround(hit.p.y));
     flat=std::hypot(cx-cam.pos.x,cy-cam.pos.y);aim=hit.distance>=3&&hit.distance<=60;
    }
-   if(building){
+   if((building&&!historyGroup)||remotePending||cancelBuild){
     using namespace construction;
     const bool targetOk=flightView&&aim&&!hit.seamTransition&&surface.finish()&&io.live()&&
       std::hypot(hit.p.x-flying.natural.pos.x,hit.p.y-flying.natural.pos.y)>3.0;
     auto rayCam=cam;rayCam.forward=flight::cursor_ray(cam,flying.pointer.x,flying.pointer.y);
-    auto t=construction_bridge::make_target(rayCam,hit,targetOk,catalog||overMenu||looking);t.grass=grassTool;t.action=overMenu&&!catalog?3:pickAction;t.epoch=editEpoch;
+    auto t=construction_bridge::make_target(rayCam,hit,targetOk,catalog||overMenu||looking||remotePending||cancelBuild);t.grass=grassTool;t.catalog=catalog;t.action=remotePending||cancelBuild||(overMenu&&!catalog)?3:pickAction;t.epoch=editEpoch;
     construction_bridge::update(t,now);
     bool edge[256]{};
     buildEachKey([&](int k){bool held=focused&&down(k);edge[k]=held&&!buildKeys[k];buildKeys[k]=held;});
     auto cs=construction_bridge::status();
-    const bool newAck=cs.completed.event!=buildEvent;
+    const bool newAck=cs.completed.event!=uiBuildEvent;uiBuildEvent=cs.completed.event;
     if(newAck&&cs.completed.result==1&&cs.completed.packet.session==cs.session){
      if(cs.completed.packet.op==SearchSelect){catalog=false;freecam::typing=false;blockClick=true;}
-     if(cs.completed.packet.op==Move)pickAction=0;
+     if(cs.completed.packet.op==Move||cs.completed.packet.op==Duplicate)pickAction=0;
     }
-    logCompletion(cs.completed); // before any new send can replace the completion
+    logCompletion(cs.completed);
+    // Remote history executed from Terrain uses a temporary hidden lane.
+    if(!building&&!remotePending&&!cancelBuild)construction_bridge::stop();
     int op=None,arg=0;
     const bool mouseEdge=mouse&&!blockClick&&!buildMouseWas;
     buildMouseWas=mouse;
-    if(flightView&&!buildChord&&!esc&&cs.ready&&!cs.busy){
+    if(flightView&&!buildChord&&!esc&&cs.ready&&!cs.busy&&(building||remotePending||cancelBuild)){
      if(cancelBuild&&!cancelSent)op=CancelSession;
      else if(cancelBuild){}
+     else if(remotePending){if(!remoteSent){op=remoteRedo?construction::Redo:construction::Undo;arg=int(remoteEntry.id);}}
+     else if(timeline.blocked()||historyPartial){}
      else if(menuOp){op=menuOp;arg=menuArg;}
-     else if(fire[::Undo])op=construction::Undo;
-     else if(fire[::Redo])op=construction::Redo;
      else if(catalog){
       if(edge[VK_BACK])op=SearchBack;
       else if(edge[VK_DELETE])op=SearchClear;
@@ -592,32 +664,34 @@ static DWORD WINAPI run(void*){
       else if(edge['N'])op=Next;else if(edge['J'])op=Prev;
       else if(edge['R']){op=Rotate;arg=1;}else if(edge['T']){op=Rotate;arg=-1;}
       else if(edge['G'])op=Grid;else if(edge['L'])op=Line;
-      else if(edge['M'])op=Move;else if(edge[VK_DELETE]||edge['K'])op=Delete;
+      else if(edge['M']){pickAction=1;}else if(edge[VK_DELETE]||edge['K']){pickAction=2;}else if(edge['C']){pickAction=4;}
       else if(edge[VK_PRIOR]){op=Height;arg=1;}else if(edge[VK_NEXT]){op=Height;arg=-1;}
-      else if(mouseEdge&&(pickAction==1||pickAction==2))op=pickAction==1?Move:Delete;
-      else if(mouseEdge&&targetOk&&pickAction==0)op=Place;
+      else if(mouseEdge&&(pickAction==1||pickAction==2||pickAction==4)){if(cameraOk&&cs.aimUid>0){op=pickAction==1?Move:pickAction==2?Delete:Duplicate;arg=cs.aimUid;}else say(L"Наведите на свой объект до подсветки цели");}
+      else if(mouseEdge&&targetOk&&pickAction==0){if(cs.preview==1)op=Place;else say(L"Предпросмотр ещё не готов");}
      }
     }
     if(op!=None&&construction_bridge::command(op,arg,t,now)){
      if(op==SearchSelect)blockClick=true;
      if(op==CancelSession)cancelSent=true;
+     if(op==construction::Undo||op==construction::Redo)remoteSent=true;
      if(op==Delete){blockClick=true;paletteMouseWas=true;}
      auto sent=construction_bridge::status();
      fprintf(f,"CONSTRUCTION queued session=%d seq=%d op=%d arg=%d target=%d,%d,%d\n",sent.session,sent.sequence,op,arg,t.x,t.y,t.z);
     }
     if(cancelBuild&&cancelSent&&cs.completed.packet.op==CancelSession&&cs.completed.packet.session==cs.session&&cs.completed.packet.seq==cs.sequence&&!cs.busy&&op!=CancelSession){
      cancelBuild=cancelSent=false;
-     if(cs.completed.result==1){editor.clear_history();say(L"Session rolled back");fprintf(f,"SESSION rollback complete epoch=%d\n",editEpoch);}
+     if(cs.completed.result==1){finishSession();}
      else say(L"Partial rollback: construction refused; retry");
      if(returnToTerrain){construction_bridge::stop();building=false;}
     }
+    if(remotePending&&!remoteSent&&now>=remoteReadyUntil){remotePending=false;if(!building)construction_bridge::stop();say(L"История объектов: мост не готов");}
     if(cancelBuild&&!cancelSent&&now>=cancelReadyUntil){cancelBuild=false;say(L"Partial rollback: Lua not ready; retry");}
     if(cs.ready!=buildReadyWas){buildReadyWas=cs.ready;fprintf(f,"CONSTRUCTION Lua ready=%d\n",int(cs.ready));}
-    if(cs.fault){if(cancelBuild){cancelBuild=cancelSent=false;say(L"Partial rollback: confirmation lost");}else say(L"Construction bridge fault - toggle mode or restart; no retries");}
+    if(cs.fault){if(remotePending&&!remoteSent){remotePending=false;if(!building)construction_bridge::stop();}if(cancelBuild){cancelBuild=cancelSent=false;say(L"Partial rollback: confirmation lost");}else say(L"Construction bridge fault - toggle mode or restart; no retries");}
     else if(!cs.ready)say(L"Waiting for Architect Lua / Mercenaries / known map");
     else if(cs.busy)say(L"Construction command pending");
     else if(now>messageUntil)say(L"Construction active | see in-game catalog");
-    if(cameraOk&&!overUi&&!looking&&targetOk&&(grassTool||pickAction==1||pickAction==2)){
+    if(cameraOk&&!overUi&&!looking&&targetOk&&grassTool){
      frame.hit=true;
      for(unsigned i=0;i<at::RingPoints;i++){const double a=6.283185307179586*i/at::RingPoints;
       const double r=grassTool?radius:.35,x=hit.p.x+r*std::cos(a),y=hit.p.y+r*std::sin(a);double z=hit.p.z;
@@ -625,18 +699,17 @@ static DWORD WINAPI run(void*){
     }
    }else{
    bool didEdit=false;
-   if(!cancelTerrain&&!cancelBuild&&(fire[Undo]||fire[Redo])&&!historyGroup){editor.end_stroke();strokeHeld=false;groupRedo=fire[Redo];historyGroup=groupRedo?editor.redo_group():editor.undo_group();}
    if(cancelTerrain&&(saveFailed||profileFault||editor.locked())){cancelTerrain=false;say(L"Partial rollback: profile or editor locked");}
    if(cancelTerrain&&cancelIndex>=cancelPatches.size()){
     cancelTerrain=false;saveProfile();
     if(saveFailed||profileFault)say(L"Partial rollback: terrain save failed");
     else if(sessionBuild){if(construction_bridge::begin(now,editEpoch)){building=true;cancelBuild=true;cancelSent=false;cancelReadyUntil=now+4000;buildMouseWas=true;}else say(L"Partial rollback: construction unavailable");}
-    else{editor.clear_history();say(L"Session rolled back");fprintf(f,"SESSION rollback complete epoch=%d\n",editEpoch);}
+    else{finishSession();}
     saveProfile();
    }
-   const bool undo=!cancelTerrain&&(fire[Undo]||(historyGroup&&!groupRedo)),redo=!cancelTerrain&&(fire[Redo]||(historyGroup&&groupRedo)),apply=!cancelTerrain&&!cancelBuild&&!historyGroup&&(fire[Apply]||mouseStamp),lower=!cancelTerrain&&!cancelBuild&&!historyGroup&&fire[Lower];
+   const bool undo=!cancelTerrain&&historyGroup&&!groupRedo,redo=!cancelTerrain&&historyGroup&&groupRedo,apply=!cancelTerrain&&!cancelBuild&&!historyGroup&&!historyPartial&&!timeline.blocked()&&(fire[Apply]||mouseStamp),lower=!cancelTerrain&&!cancelBuild&&!historyGroup&&!historyPartial&&!timeline.blocked()&&fire[Lower];
    const bool select=!cancelTerrain&&fire[ModeNext],pick=!cancelTerrain&&fire[PickLevel],slope=!cancelTerrain&&fire[PickSlope];
-   const int commands=int(select)+int(pick)+int(slope)+int(undo)+int(redo)+int(apply)+int(lower)+int(fire[PauseRestore])+int(cancelTerrain);
+   const int commands=int(select)+int(pick)+int(slope)+int(undo)+int(redo)+int(apply)+int(lower)+int(fire[PauseRestore])+int(cancelTerrain&&now>=cancelRetryAt);
    if(!cancelBuild&&!suspended&&!buildChord&&!fire[Toggle]&&!fire[PauseRestore]&&!esc&&directTool<0&&commands==1&&(!flying.requested||flightView)&&!looking&&(!overUi||undo||redo||cancelTerrain)){
     if(select){
      controls.cycle();swprintf_s(message,240,L"Selected %hs",brush::mode_name(controls.mode));messageUntil=GetTickCount64()+3000;
@@ -662,7 +735,7 @@ static DWORD WINAPI run(void*){
      const auto tool=controls.tool(Strengths[strength],lower);
      const char*op=cancelTerrain?"SESSION_TILE":undo?"UNDO":redo?"REDO":brush::mode_name(tool.mode);
      bool attempted=false;
-     refresh::Job next{&editor,&io,undo?refresh::Action::Undo:redo?refresh::Action::Redo:refresh::Action::Stroke,cx,cy,radius,tool};
+     refresh::Job next{&editor,&io,undo?refresh::Action::Undo:redo?refresh::Action::Redo:refresh::Action::Stroke,cx,cy,radius,tool};next.expectedGroup=historyGroup;
      if(editor.locked())say(L"LOCKED - quit without saving");
      else if(profileFault||saveFailed)say(L"Profile save blocked - no further edits");
      else if(!cancelTerrain&&!undo&&!redo&&profile.count()+4096>persistence::MaxRecords&&tool.mode!=brush::Mode::Reset)say(L"Profile capacity reached - select a new profile");
@@ -696,6 +769,10 @@ static DWORD WINAPI run(void*){
       }
       if(r.status==brush::Status::Ok){
        didEdit=true;
+       if(undo||redo)historyPartial=true;
+       else if(!cancelTerrain){auto prev=timeline.top(false);unified::Entry e{unified::Domain::Terrain,editor.undo_group()};timeline.record(e);
+        if(!(prev==e))fprintf(f,"HISTORY terrain group=%u undo=%zu redo=%zu\n",e.id,timeline.undo_size(),timeline.redo_size());
+       }
       bool captured=false;try{captured=profile.capture(editor,r);}catch(...){captured=false;}
       if(!captured){profileFault=true;fprintf(f,"SAVE capture failed; edit applied, profile unchanged; no further writes\n");}
       else {if(!dirty)nextSave=GetTickCount64()+1000;dirty=true;if(!mouseStamp&&!cancelTerrain&&!historyGroup)saveProfile();}
@@ -705,9 +782,25 @@ static DWORD WINAPI run(void*){
       }else{
        swprintf_s(message,240,L"%hs: %hs",op,r.why);messageUntil=GetTickCount64()+4000;
       }
-      if(cancelTerrain){if(r.status==brush::Status::Ok&&!profileFault){++cancelIndex;}else{cancelTerrain=false;saveProfile();auto tile=persistence::tile_for(cancelPatches[cancelIndex][0].key,cancelPatches[cancelIndex][0].index);swprintf_s(message,240,L"Partial rollback: move to X%d Y%d, retry",tile.first*8,tile.second*8);messageUntil=GetTickCount64()+10000;fprintf(f,"SESSION rollback paused tile=%d,%d reason=%s\n",tile.first*8,tile.second*8,r.why);}}
-      if((undo||redo)&&r.status!=brush::Status::Ok){historyGroup=0;}
-      if(historyGroup&&(groupRedo?editor.redo_group():editor.undo_group())!=historyGroup){historyGroup=0;saveProfile();}
+      if(cancelTerrain){
+       if(r.status==brush::Status::Ok&&!profileFault){++cancelIndex;cancelRetryAt=0;}
+       else{
+        const bool wait=r.status==brush::Status::Refused&&(!strcmp(r.why,"sector unavailable or saved terrain not restored")||!strcmp(r.why,"mesh queues busy")||!strcmp(r.why,"no frame callback"));
+        cancelTerrain=wait;cancelRetryAt=GetTickCount64()+1500;saveProfile();
+        auto tile=persistence::tile_for(cancelPatches[cancelIndex][0].key,cancelPatches[cancelIndex][0].index);
+        swprintf_s(message,240,wait?L"Отмена: подлетите к X%d Y%d (продолжится сама)":L"Partial rollback: move to X%d Y%d, retry",tile.first*8,tile.second*8);
+        messageUntil=GetTickCount64()+10000;fprintf(f,"SESSION rollback %s tile=%d,%d reason=%s\n",wait?"waiting":"paused",tile.first*8,tile.second*8,r.why);
+       }
+      }
+      if((undo||redo)&&r.status!=brush::Status::Ok){historyGroup=0;
+       if(r.purged||r.status==brush::Status::Locked)timeline.block();
+       else say(historyPartial?L"Часть мазка отменена — повторите ту же команду":L"История участка: переместитесь ближе и повторите");
+      }
+      if(historyGroup&&(groupRedo?editor.redo_group():editor.undo_group())!=historyGroup){
+       if(!timeline.finish(groupRedo,{unified::Domain::Terrain,historyGroup}))timeline.block();
+       fprintf(f,"HISTORY terrain %s group=%u undo=%zu redo=%zu\n",groupRedo?"redo":"undo",historyGroup,timeline.undo_size(),timeline.redo_size());
+       historyGroup=0;historyPartial=false;saveProfile();
+      }
       fflush(f);
      }
     }
@@ -721,7 +814,7 @@ static DWORD WINAPI run(void*){
      if(at::height_at(didEdit?updatedSurface:surface,x,y,z)==AT_OK)frame.visible[i]=at::project(cam,{x,y,z+.08},frame.points[i]);
     }
    }
-   if(cameraOk&&controls.mode==brush::Mode::Slope&&
+   if(!building&&cameraOk&&controls.mode==brush::Mode::Slope&&
       std::abs((cam.tanX/cam.tanY)/(double(rect.right-rect.left)/double(rect.bottom-rect.top))-1)<.15){
     const std::optional<at::Vec> points[]={controls.ramp.a,controls.ramp.b};
     for(unsigned i=0;i<2;++i)if(points[i]){
@@ -740,8 +833,9 @@ static DWORD WINAPI run(void*){
   frame.palette=flying.active&&flying.panel;frame.pointer=flying.pointer;frame.cursor=flying.active&&!looking;
   frame.brushColor=building?(grassTool?RGB(80,230,130):RGB(250,203,104)):Colors[int(controls.mode)];
   frame.page=building?(grassTool?2:1):0;frame.catalog=catalog;
-  frame.selected=building?(grassTool?(grassRestore?4:3):(pickAction==1?5:pickAction==2?8:pickAction==3?11:4)):3+int(controls.mode);
+  frame.selected=building?(grassTool?(grassRestore?4:3):(pickAction==1?5:pickAction==2?8:pickAction==3?11:pickAction==4?17:4)):3+int(controls.mode);
   const auto statusNow=construction_bridge::status();
+  if(statusNow.preview!=previewWas||statusNow.aimUid!=aimWas){previewWas=statusNow.preview;aimWas=statusNow.aimUid;fprintf(f,"CONSTRUCTION visual preview=%d aimUid=%d\n",previewWas,aimWas);}
   const wchar_t* toolName=menu::label(frame.page,frame.selected);
   if(!flying.active)toolName=L"Нет связи с камерой";
   else if(catalog)toolName=L"Поиск • ↑ ↓ Enter";
@@ -749,6 +843,9 @@ static DWORD WINAPI run(void*){
   else if(building&&statusNow.fault)toolName=L"Нет подтверждения";
   else if(building&&!statusNow.ready)toolName=L"Подключение…";
   else if(building&&statusNow.busy)toolName=L"Ожидание…";
+  else if(building&&!grassTool&&pickAction==0&&!catalog&&statusNow.preview<0)toolName=L"Наведите на землю для предпросмотра";
+  else if(building&&!grassTool&&pickAction==0&&!catalog&&statusNow.preview==1)toolName=L"Предпросмотр готов • ЛКМ";
+  else if(building&&(pickAction==1||pickAction==2||pickAction==4))toolName=statusNow.aimUid>0?L"Цель найдена • ЛКМ":L"Наведите на свой объект";
   else if(profileFault||saveFailed)toolName=L"Профиль не сохранён";
   else if(building&&statusNow.result<0&&!pickAction)toolName=L"Команда отклонена";
   else if(grassTool&&grass_bridge::luaState.load()==1)toolName=L"Трава обновляется";
@@ -763,8 +860,16 @@ static DWORD WINAPI run(void*){
   if(!building&&flying.active&&!pendingPick&&controls.mode==brush::Mode::Slope&&!controls.ramp.ready())
    swprintf_s(frame.title,240,controls.ramp.a?L"Уклон: «Взять высоту» для точки B":L"Уклон: «Взять высоту» для точки A");
   if(confirmUntil>=now&&confirmUntil)swprintf_s(frame.title,240,L"Повторите «Отменить всё» — только текущая сессия");
+  else if(cancelTerrain&&cancelRetryAt>now)swprintf_s(frame.title,240,L"%ls",message);
   else if(cancelTerrain||cancelBuild)swprintf_s(frame.title,240,L"Отмена текущей сессии…");
-  else if(now<messageUntil&&(saveFailed||profileFault||wcsstr(message,L"Profile saved")||wcsstr(message,L"Terrain saved")||wcsstr(message,L"rollback")||wcsstr(message,L"rolled back")||wcsstr(message,L"FLATTEN: target")||wcsstr(message,L"SLOPE ready")))swprintf_s(frame.title,240,L"%ls",message);
+  else if(remotePending||historyGroup)swprintf_s(frame.title,240,L"История: выполняется операция…");
+  else if(timeline.blocked()&&now<messageUntil&&wcsstr(message,L"Partial rollback"))swprintf_s(frame.title,240,L"%ls",message);
+  else if(timeline.blocked())swprintf_s(frame.title,240,L"История не подтверждена • Отменить всё");
+  else if(historyPartial)swprintf_s(frame.title,240,L"Завершите %ls • Ctrl+%ls",partialRedo?L"повтор":L"отмену",partialRedo?L"Y":L"Z");
+  else if(now<messageUntil&&(saveFailed||profileFault||wcsstr(message,L"Profile saved")||wcsstr(message,L"Terrain saved")||wcsstr(message,L"rollback")||wcsstr(message,L"rolled back")||wcsstr(message,L"FLATTEN: target")||wcsstr(message,L"SLOPE ready")||wcsstr(message,L"Нечего")||wcsstr(message,L"Отменено")||wcsstr(message,L"Повторено")||wcsstr(message,L"Предпросмотр")||wcsstr(message,L"отклонена")||wcsstr(message,L"История участка")))swprintf_s(frame.title,240,L"%ls",message);
+  if(!timeline.blocked()&&!historyPartial&&!cancelTerrain&&!cancelBuild&&!remotePending&&!historyGroup&&!confirmUntil){
+   const size_t n=wcslen(frame.title);if(n<190)swprintf_s(frame.title+n,240-n,L"  |  ↶%zu ↷%zu",timeline.undo_size(),timeline.redo_size());
+  }
   if(focused&&enabled&&!suspended){
    // Independent compact DIBs avoid clearing/uploading a screen-sized
    // rectangle between the top-left HUD and a distant brush/cursor.
@@ -773,6 +878,15 @@ static DWORD WINAPI run(void*){
    overlay.show(window,rect,ui,f);worldOverlay.show(window,rect,worldFrame,f);
   }else{overlay.hide();worldOverlay.hide();}
   logCompletion(construction_bridge::status().completed);
+  editor_settings::Values desiredSettings{radius,strength,flying.speed,int(controls.mode)};
+  if(settingsWritable&&flying.active&&!mouse&&!looking&&!remotePending&&!historyGroup&&!cancelTerrain&&!cancelBuild&&now>=nextSettings&&!(desiredSettings==savedSettings)){
+   nextSettings=now+2000;
+   // Do not overwrite an externally edited settings file or an unsafe path.
+   persistence::Bytes existing;auto kind=persistence::kind(settingsPath);
+   bool sameSettings=kind==persistence::PathKind::Missing?settingsBytes.empty():persistence::read_bytes(settingsPath,existing,20)&&existing==settingsBytes;
+   if(!sameSettings){settingsWritable=false;fprintf(f,"SETTINGS external change; not overwritten\n");}
+   else {auto bytes=editor_settings::encode(desiredSettings);if(!bytes.empty()&&persistence::publish(settingsPath,bytes)){savedSettings=desiredSettings;settingsBytes=std::move(bytes);}}
+  }
   int gstate=grass_bridge::stateForHud.load(),gcount=grass_bridge::applied.load();
   if(gstate!=grassStatusWas||gcount!=grassAppliedWas){grassStatusWas=gstate;grassAppliedWas=gcount;
    fprintf(f,"GRASS bridge state=%d activeMasks=%d (1=accepted,0=waiting,-1=refused)\n",gstate,gcount);

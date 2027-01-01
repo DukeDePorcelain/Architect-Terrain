@@ -4,6 +4,7 @@ local entities,store,vars={}, {}, {}
 local nextId,failSpawn,failStore,aimId=0,false,false,nil
 local messages={}
 local failGrassField=nil
+local failConstructionField=nil
 math.atan2=math.atan2 or function(y,x) return math.atan(y,x) end
 ent_terrain=1;ent_static=2
 local function newEntity()
@@ -29,7 +30,7 @@ System={
  SpawnEntity=function(x) if failSpawn then return nil end; local e=newEntity();e.name=x.name;return e end,
  GetCVar=function(k) return vars[k] end,
  SetCVar=function(k,v)
-  if k==failGrassField then return end
+  if k==failGrassField or k==failConstructionField then return end
   if k:match("^at18g_") then assert(type(v)=="number","numeric grass write expected") end
   vars[k]=tonumber(v)
  end,
@@ -56,6 +57,7 @@ mercenaries={CampHouseWallCollider="crate",HandlePlacementAction=function()end,
  end,
  GhostBuild=function(self,parts) self.GhostParts={};for i=1,#parts do self.GhostParts[i]={ent=newEntity()} end end,
  GhostSetValid=function(self,v) self.valid=v end,
+ GhostMove=function(self,p,a,z) self.ghostMoves=(self.ghostMoves or 0)+1 end,
  EndPlacement=function(self) self.ActivePlacement=nil;for _,g in ipairs(self.GhostParts or {}) do entities[g.ent.id]=nil end;self.GhostParts={} end,
 }
 local function read(path)
@@ -63,7 +65,7 @@ local function read(path)
 end
 assert((loadstring or load)(read(arg[2] or dir.."/backend/architect.lua").."\n"..read(dir.."/alpha18.lua")))()
 local A,B=Architect,Architect18
-local function check(x,msg) assert(x,msg or (messages[#messages] or "check")) end
+local function check(x,msg) if not x then error(msg or (messages[#messages] or "check"),2) end end
 local function num(t) local n=0;for _ in pairs(t) do n=n+1 end;return n end
 local function rows() return #B.rows end
 A:restore();check(A.ready)
@@ -162,6 +164,38 @@ check(B.rows[1].x==130 and B.rows[1].a>0);pump();check(#delivered==1 and deliver
 check(B:history(false) and B.rows[1].x==111);check(B:history(true) and B.rows[1].x==130)
 aimId=next(B.rows[1].owned);check(B:command({op=9,panel=0,px=100000,py=100000,pz=25000,dx=1000000,dy=0,dz=0}))
 check(rows()==0);pump();check(#delivered==0);check(B:history(false) and rows()==1);pump();check(#delivered==1)
+-- Rev6: exact owned fallback boxes when the native ray has no entity.
+local selected=B.rows[1]
+aimId=nil
+local found=B:aim({px=math.floor(selected.x*1000),py=math.floor((selected.y-18)*1000),pz=math.floor((selected.z+1)*1000),dx=0,dy=1000000,dz=0})
+check(found==selected,"measured owned-box aim")
+local actualRay=Physics.RayWorldIntersection
+Physics.RayWorldIntersection=function(p,d,n,flags,skip1,skip2,out)
+ if flags==1 then return actualRay(p,d,n,flags,skip1,skip2,out) end
+ out[1]={pos={x=p.x,y=p.y+1,z=p.z}};return 1
+end
+check(not B:aim({px=math.floor(selected.x*1000),py=math.floor((selected.y-18)*1000),pz=math.floor((selected.z+1)*1000),dx=0,dy=1000000,dz=0}),"occluder must prevent fallback")
+Physics.RayWorldIntersection=actualRay
+aimId=next(selected.owned)
+check(B:command({op=21,arg=selected.uid,panel=0,px=100000,py=100000,pz=25000,dx=1000000,dy=0,dz=0}) and not B.moving and B.receipt==0)
+check(not B:command({op=9,arg=selected.uid+100,panel=0,px=100000,py=100000,pz=25000,dx=1000000,dy=0,dz=0}))
+aimId=nil
+local latest=B.undo[#B.undo].id;check(latest>0)
+check(not B:history(false,latest+999),"wrong id refused")
+check(B:history(false,latest) and B.receipt==latest)
+check(B:history(true,latest) and B.receipt==latest)
+-- Real ghost lifecycle: all assembly parts positioned, hidden and re-shown,
+-- no placement if preview stale. A preview never adds an owned row.
+B:select(i);local countBefore=rows()
+local target={valid=1,x=160000,y=160000,z=20000,panel=0,op=1}
+check(not B:command(target),"blind placement refused")
+check(B:preview(B:target(target),false));check(#mercenaries.GhostParts==#A.buildingParts[i] and mercenaries.ghostMoves>0)
+for _,g in ipairs(mercenaries.GhostParts) do check(g.ent.draw==1 and g.ent.pos) end
+check(not B:preview(nil,true));for _,g in ipairs(mercenaries.GhostParts) do check(g.ent.draw==0) end
+check(B:preview(B:target(target),false));for _,g in ipairs(mercenaries.GhostParts) do check(g.ent.draw==1) end
+check(rows()==countBefore)
+local wrong={valid=1,x=162000,y=160000,z=20000,panel=0,op=1}
+check(not B:command(wrong),"moving target refused")
 -- Failure must retain original scene and original on-disk string.
 local saved=store[B.tag];local old=B.rows[1]
 failStore=true;check(not B:commit({{uid=old.uid,i=old.i,x=old.x,y=old.y,z=old.z,a=old.a}},{}))
@@ -185,17 +219,20 @@ check(B.loaded and rows()==5 and store[B.tag]==scene);pump();check(#delivered==2
 for _,k in ipairs({"active","session","tick","seq","op","arg","x","y","z","px","py","pz","dx","dy","dz","valid","panel","grass","ack","ready","result"}) do vars["at18_"..k]=0 end
 vars.at18_active=1;vars.at18_session=7;vars.at18_tick=1;vars.at18_seq=4
 B:poll();check(B.active and vars.at18_ready==7 and vars.at18_ack==4)
-vars.at18_op=1;vars.at18_valid=1;vars.at18_x=180000;vars.at18_y=180000;vars.at18_z=20000
-vars.at18_seq=5;vars.at18_tick=2;B:poll();check(rows()==6 and vars.at18_ack==5)
-vars.at18_tick=3;B:poll();check(rows()==6)
+vars.at18_op=0;vars.at18_valid=1;vars.at18_x=180000;vars.at18_y=180000;vars.at18_z=20000
+vars.at18_tick=2;B:poll();check(B.shown and vars.at18_preview==1,"visible ghost required")
+failConstructionField="at18_receipt"
+vars.at18_op=1;vars.at18_seq=5;vars.at18_tick=3;B:poll();check(rows()==6 and vars.at18_ack==4 and B.pendingAck)
+failConstructionField=nil
+vars.at18_tick=4;B:poll();check(rows()==6 and vars.at18_ack==5 and vars.at18_receipt>0 and not B.pendingAck)
 local last=B.rows[6]
 aimId=next(last.owned)
 delayed=(last.estateDoorHosts or {})[1] or aimId
 System.RemoveEntity=function(id) if id~=delayed then remove(id) end end
-vars.at18_op=9;vars.at18_seq=6;vars.at18_tick=4;vars.at18_dx=1000000;vars.at18_px=180000;vars.at18_py=180000;vars.at18_pz=25000
+vars.at18_op=9;vars.at18_seq=6;vars.at18_tick=5;vars.at18_dx=1000000;vars.at18_px=180000;vars.at18_py=180000;vars.at18_pz=25000
 B:poll();check(rows()==5 and vars.at18_ack==5 and B.waitRemoval==6)
 System.RemoveEntity=remove
-for i=1,6 do vars.at18_tick=4+i;B:poll() end
+for i=1,6 do vars.at18_tick=5+i;B:poll() end
 check(vars.at18_ack==6 and vars.at18_result==1 and not entities[delayed])
 for i=1,6 do B:poll() end;check(not B.active and vars.at18_ready==0)
 -- Rev5 edit epoch remains stable across reconnect; rollback preserves old
@@ -203,6 +240,9 @@ for i=1,6 do B:poll() end;check(not B.active and vars.at18_ready==0)
 B:beginEdit(99);local earlier=B.rows[1];local priorId=next(earlier.owned)
 local sceneBefore=store[B.tag];local grassBefore=store[B.grassTag]
 B:beginEdit(99);check(B:place({x=190,y=190,z=20}));check(rows()==6)
+local token=B.undo[#B.undo].id;B:stop();check(B:start(99));B:beginEdit(99)
+check(B.undo[#B.undo].id==token and B:history(false,token) and rows()==5)
+check(B:history(true,token) and rows()==6)
 stroke.op=18;stroke.x=190000;stroke.y=190000;check(B:command(stroke))
 B.undo={};B.redo={};check(not B:cancelEdit(98));for i=1,20 do local v=B:cancelEdit(99);if v~=nil then check(v);break end end
 check(rows()==5 and B.rows[1]==earlier and entities[priorId]~=nil)
