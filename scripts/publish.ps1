@@ -1,35 +1,39 @@
-# Publishes this source tree to branch architect-terrain-alpha18-rev7. main is not touched.
+# Publish the complete source on a new branch based on the confirmed Rev7 branch.
 param(
-  [string]$Repo = 'C:\Users\User\OneDrive\Desktop\Architect-Terrain',
-  [string]$Branch = 'architect-terrain-alpha18-rev7'
+ [string]$Repo='C:\Users\User\OneDrive\Desktop\Architect-Terrain',
+ [string]$Branch='architect-terrain-alpha19-scene'
 )
-$ErrorActionPreference = 'Stop'
-$source = Split-Path -Parent $PSScriptRoot
-function Git { & git.exe -C $Repo @args; if ($LASTEXITCODE -ne 0) { throw "git $args failed" } }
-if (-not (Test-Path (Join-Path $Repo '.git'))) { throw "Not a git repository: $Repo" }
-if (& git.exe -C $Repo status --porcelain) { throw 'Repository has uncommitted changes. Commit or stash them first.' }
+$ErrorActionPreference='Stop'
+$source=Split-Path -Parent $PSScriptRoot
+function Git { & git.exe -C $Repo @args; if($LASTEXITCODE -ne 0){throw "git $args failed"} }
+if(!(Test-Path (Join-Path $Repo '.git'))){throw "Not a git repository: $Repo"}
+if($Branch -ne 'architect-terrain-alpha19-scene'){throw 'Only the Alpha19 Scene branch is supported.'}
+if(& git.exe -C $Repo status --porcelain){throw 'Commit or stash existing changes first.'}
 Git fetch origin
 & git.exe -C $Repo show-ref --verify --quiet "refs/heads/$Branch"
-if ($LASTEXITCODE -eq 0) { Git switch $Branch }
-else {
-  & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/$Branch"
-  if ($LASTEXITCODE -eq 0) { Git switch --track "origin/$Branch" } else {
-    & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/architect-terrain-alpha18-rev6"
-    if ($LASTEXITCODE -eq 0) { Git switch -c $Branch origin/architect-terrain-alpha18-rev6 } else { throw "Rev6 remote branch missing. Publish the confirmed Rev6 baseline first." }
-  }
+if($LASTEXITCODE -eq 0){Git switch $Branch}else{
+ & git.exe -C $Repo show-ref --verify --quiet "refs/remotes/origin/$Branch"
+ if($LASTEXITCODE -eq 0){Git switch --track "origin/$Branch"}else{
+  & git.exe -C $Repo show-ref --verify --quiet 'refs/remotes/origin/architect-terrain-alpha18-rev7'
+  if($LASTEXITCODE -ne 0){throw 'Rev7 remote branch missing. Publish the confirmed Rev7 first.'}
+  Git switch -c $Branch origin/architect-terrain-alpha18-rev7
+ }
 }
-$items = 'alpha18','labstream','scripts','.github\workflows\alpha18-rev7.yml','README_ALPHA18_REV7_RU.txt','REV7_EVIDENCE_RU.txt','REV7_CHECKLIST_RU.txt','BASELINE_ALPHA18_REV3_SHA256.txt','BASELINE_REV7_RU.txt','BASELINE_REV7_SHA256.txt','BASELINE_REV6_RU.txt','BASELINE_REV6_SHA256.txt','BASELINE_ALPHA15_RU.txt','BASELINE_ALPHA15_SHA256.txt','BASELINE_ALPHA16_RU.txt','BASELINE_ALPHA16_SHA256.txt','BASELINE_ALPHA17_RU.txt','BASELINE_ALPHA17_SHA256.txt','construction','BASELINE_ALPHA18_RU.txt','BASELINE_ALPHA18_SHA256.txt'
-foreach ($item in $items) {
-  $from = Join-Path $source $item
-  $to = Join-Path $Repo $item
-  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
-  if (Test-Path $from -PathType Container) {
-    New-Item -ItemType Directory -Force -Path $to | Out-Null
-    Copy-Item -Path (Join-Path $from '*') -Destination $to -Recurse -Force
-  } else { Copy-Item -Path $from -Destination $to -Force }
+$items=@('alpha18','labstream','scripts','construction','research','.github\workflows\alpha19-scene.yml','README_ALPHA19_SCENE_RU.txt','ALPHA19_SCENE_REPORT_RU.txt','ALPHA19_SCENE_SHA256.txt','REV2_EVIDENCE_RU.txt','REV2_CHECKPOINT_SHA256.txt','SURFACE_EVIDENCE_RU.txt')
+foreach($item in $items){
+ $from=Join-Path $source $item;$to=Join-Path $Repo $item
+ New-Item -ItemType Directory -Path (Split-Path -Parent $to) -Force | Out-Null
+ if(Test-Path -LiteralPath $from -PathType Container){
+  New-Item -ItemType Directory -Path $to -Force | Out-Null
+  Copy-Item -Path (Join-Path $from '*') -Destination $to -Recurse -Force
+ }else{Copy-Item -LiteralPath $from -Destination $to -Force}
 }
 Git add -- @items
+# The previous workflow is branch-specific and expects the old ASI target.
+foreach($previous in @('.github/workflows/alpha18-rev7.yml','.github/workflows/alpha19-1.yml','.github/workflows/alpha19-1-rev2-offline.yml')){
+ if(Test-Path -LiteralPath (Join-Path $Repo $previous)){Git rm -- $previous}
+}
 & git.exe -C $Repo diff --cached --quiet
-if ($LASTEXITCODE -ne 0) { Git commit -m 'Architect Terrain Alpha18 Rev7: live catalog, paced restore, safe local batching' }
+if($LASTEXITCODE -ne 0){Git commit -m 'Architect Alpha19 Scene: compatible group operations, prop planting and path segments'}
 Git push -u origin $Branch
-Write-Host "Pushed. Actions: https://github.com/DukeDePorcelain/Architect-Terrain/actions"
+Write-Host 'Pushed. Actions: https://github.com/DukeDePorcelain/Architect-Terrain/actions'

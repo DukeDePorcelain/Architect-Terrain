@@ -3,6 +3,10 @@ local dir=arg[1] or "construction"
 local entities,store,vars={}, {}, {}
 local nextId,failSpawn,failStore,aimId=0,false,false,nil
 local messages={}
+local failAtSpawn=nil
+local spawnCount=0
+local groundHook=nil
+local pathBoundsBad=false
 local failGrassField=nil
 local failConstructionField=nil
 math.atan2=math.atan2 or function(y,x) return math.atan(y,x) end
@@ -15,7 +19,10 @@ local function newEntity()
  function e:SetInteractiveCollisionType() end
  function e:SetPos(p) self.pos=p end
  function e:SetAngles(a) self.a=a end
- function e:GetLocalBBox() return {x=-.5,y=-.5,z=-.5},{x=.5,y=.5,z=.5} end
+ function e:GetLocalBBox()
+  if self.model and self.model:match("/soil_path_[a-g]%.cgf$") and not pathBoundsBad then return {x=-2,y=-.8,z=-.05},{x=2,y=.8,z=.05} end
+  return {x=-.5,y=-.5,z=-.5},{x=.5,y=.5,z=.5}
+ end
  function e:DrawSlot(slot,value) self.draw=value end
  function e:RenderShadow() end
  function e:SetViewDistRatio() end
@@ -27,7 +34,7 @@ System={
  GetEntities=function() return entities end,
  GetEntity=function(id) return entities[id] end,
  RemoveEntity=function(id) entities[id]=nil end,
- SpawnEntity=function(x) if failSpawn then return nil end; local e=newEntity();e.name=x.name;return e end,
+ SpawnEntity=function(x) spawnCount=spawnCount+1;if failSpawn or spawnCount==failAtSpawn then return nil end; local e=newEntity();e.name=x.name;e.model=x.properties and x.properties.object_Model;return e end,
  GetCVar=function(k) return vars[k] end,
  SetCVar=function(k,v)
   if k==failGrassField or k==failConstructionField then return end
@@ -40,7 +47,7 @@ UIAction={RegisterEventSystemListener=function()end}
 ActionMapManager={EnableActionMap=function()end}
 player={id=1,GetWorldPos=function() return {x=100,y=100,z=20} end}
 Physics={RayWorldIntersection=function(p,d,n,flags,skip1,skip2,out)
- if flags==1 then out[1]={pos={x=p.x,y=p.y,z=20}};return 1 end
+ if flags==1 then out[1]={pos={x=p.x,y=p.y,z=groundHook and groundHook(p) or 20}};return 1 end
  if aimId then out[1]={entity=entities[aimId]};return 1 end
  return 0
 end}
@@ -58,7 +65,7 @@ mercenaries={CampHouseWallCollider="crate",HandlePlacementAction=function()end,
  GhostBuild=function(self,parts)
   self.ghostBuilds=(self.ghostBuilds or 0)+1
   for _,g in ipairs(self.GhostParts or {}) do if g.ent then entities[g.ent.id]=nil end end
-  self.GhostParts={};for i=1,#parts do self.GhostParts[i]={ent=newEntity()} end
+  self.GhostParts={};for i=1,#parts do self.GhostParts[i]={ent=newEntity()};self.GhostParts[i].ent.model=parts[i].model end
  end,
  GhostSetValid=function(self,v) self.valid=v end,
  GhostMove=function(self,p,a,z) self.ghostMoves=(self.ghostMoves or 0)+1 end,
@@ -221,8 +228,8 @@ B:stop();B.rows={};B.loaded=false;B.locked=false;B:load()
 check(B.loaded and rows()==5 and store[B.tag]==scene);pump();check(#delivered==2 and store[B.grassTag]==grassDisk and #B.grassRows==1)
 -- Capture session/sequence and stale heartbeat gate.
 for _,k in ipairs({"active","session","tick","seq","op","arg","x","y","z","px","py","pz","dx","dy","dz","valid","panel","grass","ack","ready","result"}) do vars["at18_"..k]=0 end
-vars.at18_active=1;vars.at18_session=7;vars.at18_tick=1;vars.at18_seq=4
-B:poll();check(B.active and vars.at18_ready==7 and vars.at18_ack==4)
+vars.at18_protocol=0;vars.at18_active=1;vars.at18_session=7;vars.at18_tick=1;vars.at18_seq=4
+B:poll();check(B.active and vars.at18_ready==7 and vars.at18_ack==4 and vars.at18_protocol==19)
 vars.at18_op=0;vars.at18_valid=1;vars.at18_x=180000;vars.at18_y=180000;vars.at18_z=20000
 vars.at18_tick=2;B:poll();check(B.shown and vars.at18_preview==1,"visible ghost required")
 failConstructionField="at18_receipt"
@@ -238,7 +245,7 @@ B:poll();check(rows()==5 and vars.at18_ack==5 and B.waitRemoval==6)
 System.RemoveEntity=remove
 for i=1,6 do vars.at18_tick=5+i;B:poll() end
 check(vars.at18_ack==6 and vars.at18_result==1 and not entities[delayed])
-for i=1,6 do B:poll() end;check(not B.active and vars.at18_ready==0)
+for i=1,6 do B:poll() end;check(not B.active and vars.at18_ready==0 and vars.at18_protocol==0)
 -- Rev5 edit epoch remains stable across reconnect; rollback preserves old
 -- owned entities and prior grass, even when Undo history is exhausted.
 B:beginEdit(99);local earlier=B.rows[1];local priorId=next(earlier.owned)
@@ -308,6 +315,99 @@ local failedBuilds=mercenaries.ghostBuilds;browseTick(84);check(mercenaries.ghos
 mercenaries.GhostBuild=realBuild;B.failedGhost=nil;browseTick(88);check(vars.at18_preview==1)
 check(rows()==ownedBefore and store[B.tag]==sceneBeforeCatalog)
 print("PASS Rev7 catalog: "..fullCount.." allowed models, live browse, no mutation, categories/search, favorites/recents, preferences, ACK reason 10/13, failed ghost cooldown")
+-- Alpha19 Scene: real dispatcher and persistence, using synthetic geometry.
+local function index(name)
+ for _,k in ipairs(B.catalog) do if A.catalog[k][1]==name then return k end end
+ error("missing "..name)
+end
+local function packet(x,y) return {op=1,arg=0,valid=1,panel=0,grass=0,action=0,x=x*1000,y=y*1000,z=20000} end
+local function previewPlace(x,y)
+ local w=packet(x,y);check(B:preview(B:target(w),false,nil));return w
+end
+local function uidrow(uid)
+ for _,r in ipairs(B.rows) do if r.uid==uid then return r end end
+end
+local function choose(uid)
+ local r=assert(uidrow(uid));aimId=next(r.owned)
+ return B:command({op=25,arg=uid,panel=0,action=5,px=240000,py=240000,pz=25000,dx=1000000,dy=0,dz=0})
+end
+vars.at18_epoch=101;B:beginEdit(101);pump()
+local legacyTag=B.tag.."_catalog_v1";store[legacyTag]=prefs;store[B.catTag]=nil;B.catalogMap=nil;B:catalogLoad()
+check(B.favorites[1]==finalBarrel);B:changeCategory(117);check(#B.matches>0)
+B:changeCategory(118);check(#B.matches>0)
+B:changeCategory(119);check(#B.matches>=7);B:catalogSave();check(store[legacyTag]==prefs and store[B.catTag]~=nil)
+local path=index("soil_path_a");local tree=index("abies_alba_small_a");local bush=index("blackberry_bush_a")
+local maskBefore=#B:maskSnapshot()
+check(B:select(path))
+check(not B:command({op=7}))
+local w=previewPlace(220,220)
+check(B:command({op=7}));w=previewPlace(220,220);check(B:command(w))
+groundHook=function(p) return p.y>220.2 and 21 or 20 end
+check(not B:preview({x=232,y=220,z=20},false,nil));groundHook=nil
+w=previewPlace(232,220);check(#B.shown==3)
+local entityBefore=num(entities);local diskBefore=store[B.tag]
+pathBoundsBad=true;check(not B:command(w));pathBoundsBad=false
+check(rows()==ownedBefore and store[B.tag]==diskBefore and num(entities)==entityBefore)
+check(B:command(w));check(rows()==ownedBefore+3 and #B:maskSnapshot()==maskBefore+3);pump();check(#delivered==maskBefore+3)
+local pathReceipt=B.receipt;check(pathReceipt>0 and #B.undo[#B.undo].after==3)
+check(B:history(false,pathReceipt) and rows()==ownedBefore and #B:maskSnapshot()==maskBefore);pump();check(#delivered==maskBefore)
+check(B:history(true,pathReceipt) and rows()==ownedBefore+3 and #B:maskSnapshot()==maskBefore+3);pump();check(#delivered==maskBefore+3)
+check(B:select(index("soil_path_a_curve")));check(not B:command({op=7}))
+check(B:select(tree));check(B:command({op=28}));check(B.scatter==3);check(B:command({op=29,arg=1}));check(B.scatterRadius==5)
+check(#B:poses({x=1,y=1,z=20})==0)
+w=previewPlace(240,240);check(#B.shown==3)
+entityBefore=num(entities);diskBefore=store[B.tag]
+failAtSpawn=spawnCount+2;check(not B:command(w));failAtSpawn=nil
+check(rows()==ownedBefore+3 and store[B.tag]==diskBefore and num(entities)==entityBefore)
+failStore=true;check(not B:command(w));failStore=false;check(rows()==ownedBefore+3 and store[B.tag]==diskBefore)
+check(B:command(w));local treeReceipt=B.receipt;check(rows()==ownedBefore+6 and #B.undo[#B.undo].after==3)
+local u1,u2=B.rows[#B.rows-2].uid,B.rows[#B.rows-1].uid
+check(B:history(false,treeReceipt) and rows()==ownedBefore+3)
+check(B:history(true,treeReceipt) and rows()==ownedBefore+6)
+check(B:select(bush));check(B:command({op=28}) and B.scatter==3);check(B:command({op=28}) and B.scatter==5);check(B:command({op=28}) and B.scatter==7);check(B:command({op=28}) and B.scatter==0)
+vars.at18_action=5;vars.at18_panel=0;vars.at18_valid=0;vars.at18_px=240000;vars.at18_py=240000;vars.at18_pz=25000;vars.at18_dx=1000000;vars.at18_dy=0;vars.at18_dz=0
+aimId=next(uidrow(u1).owned);browseTick(90,25,u1)
+check(vars.at18_ack==vars.at18_seq and vars.at18_result==1 and #B.groupSelection==1)
+vars.at18_tick=91;B:poll();check(#B.groupSelection==1)
+browseTick(92,25,u1);check(#B.groupSelection==0)
+vars.at18_action=0;vars.at18_valid=1;vars.at18_panel=0
+check(choose(u1) and choose(u2));check(#B.groupSelection==2)
+local old1,old2=uidrow(u1),uidrow(u2)
+vars.at18_panel=1;browseTick(93,26);check(vars.at18_result==1 and B.group and #B.group.items==2);vars.at18_panel=0;check(B:command({op=5,arg=1}))
+w=previewPlace(260,260);check(#B.shown==2)
+local dx,dy=old2.x-old1.x,old2.y-old1.y
+check(math.abs(B.shown[2].x-B.shown[1].x-(dx*math.cos(B.yaw)-dy*math.sin(B.yaw)))<.001)
+check(math.abs(B.shown[2].y-B.shown[1].y-(dx*math.sin(B.yaw)+dy*math.cos(B.yaw)))<.001)
+failStore=true;check(not B:command(w));failStore=false
+check(B:command(w));check(rows()==ownedBefore+8 and #B.undo[#B.undo].after==2 and uidrow(u1)==old1)
+local cpReceipt=B.receipt
+check(B:history(false,cpReceipt) and rows()==ownedBefore+6)
+check(B:history(true,cpReceipt) and rows()==ownedBefore+8)
+check(choose(u1) and choose(u2));check(B:command({op=27,panel=1}))
+w=previewPlace(280,280);check(B:command(w));local mvReceipt=B.receipt
+check(rows()==ownedBefore+8 and uidrow(u1).x==280 and uidrow(u2).x~=old2.x)
+check(B:history(false,mvReceipt) and uidrow(u1).x==old1.x)
+check(B:history(true,mvReceipt) and uidrow(u1).x==280)
+-- Group containing a path: same terrain/bounds checks as line placement.
+local pathUid
+for _,r in ipairs(B.rows) do if r.i==path then pathUid=r.uid;break end end
+check(pathUid~=nil);check(B:select(path));check(choose(pathUid))
+check(B:command({op=26,panel=1}))
+groundHook=function(p) return p.y>300.2 and 21 or 20 end
+check(not B:preview({x=300,y=300,z=20},false,nil));groundHook=nil
+w=previewPlace(300,300);local oldCount=rows();diskBefore=store[B.tag]
+pathBoundsBad=true;check(not B:command(w));pathBoundsBad=false
+check(rows()==oldCount and store[B.tag]==diskBefore)
+check(B:command(w));check(rows()==oldCount+1 and #B:maskSnapshot()==maskBefore+4)
+check(B:history(false,B.receipt) and rows()==oldCount and #B:maskSnapshot()==maskBefore+3)
+-- World reload: persist exact IDs/positions; recreate path masks from actual bounds.
+local finalScene=store[B.tag];local finalCount=rows()
+B:stop();for _,r in ipairs(B.rows) do B:remove(r) end
+B.rows={};B.loaded=false;B.locked=false;B.retiring={};B:load()
+check(B.loaded and rows()==finalCount and uidrow(u1).x==280 and store[B.tag]==finalScene)
+check(#B:maskSnapshot()==maskBefore+3 and #(B.groupSelection or {})==0);pump();check(#delivered==maskBefore+3)
+print("PASS Alpha19 Scene: category migration, paths with actual measured bounds, slope rejection, mask undo/redo and reload; scatter 3/5/7, atomic second-spawn and save failure; group rigid rotate/copy/move, identity, grouped undo/redo and reload")
+
 -- Corrupt scene refuses writes and restore, without deleting saved data.
 B.rows={};B.loaded=false;B.locked=false;store[B.tag]="AT18SC1;bad";B:load();check(B.locked and not B.loaded and store[B.tag]=="AT18SC1;bad")
 print("PASS: actual Lua backend, house proxy count="..count..", placement/move/delete, grouped fence undo/redo, save backup/rollback, grid/search, replay, session ACK/dedup/expiry, corruption; grass footprint, brush/restore history, native snapshot ACK, profile failure/reload")

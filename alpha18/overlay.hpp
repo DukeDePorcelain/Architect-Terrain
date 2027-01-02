@@ -7,6 +7,7 @@
 #include <cwchar>
 #include <cstdio>
 #include <cstring>
+#include <string>
 struct OverlayFrame {
  std::array<at::Screen,at::RingPoints> points{};
  std::array<bool,at::RingPoints> visible{};
@@ -15,6 +16,7 @@ struct OverlayFrame {
  COLORREF brushColor=RGB(100,255,100);
  bool hit=false,flying=false,palette=false,construction=false,cursor=false,hud=true;
  int page=0,selected=-1;bool catalog=false;
+ std::array<std::wstring,6> surfaceLabels{};
  int selectedTool=0;double speed=0;flight::PanelPoint pointer{};
  wchar_t flightLine[240]{};
 };
@@ -97,6 +99,7 @@ public:
    for(auto n:{r.left,r.top,r.right,r.bottom})mix(uint64_t(n));
    mix(f.hud);mix(f.hit);mix(f.palette);mix(f.catalog);mix(f.cursor);mix(f.page);mix(f.selected);mix(f.brushColor);
    for(const auto*c=f.title;*c;++c)mix(*c);
+   if(f.page==3)for(const auto&label:f.surfaceLabels){for(auto c:label)mix(c);mix(0);}
    if(f.cursor){mix(int(f.pointer.x*(w-1)));mix(int(f.pointer.y*(h-1)));}
    if(f.hit)for(unsigned i=0;i<at::RingPoints;++i){mix(f.visible[i]);if(f.visible[i]){mix(int(f.points[i].x*(w-1)));mix(int(f.points[i].y*(h-1)));}}
    for(unsigned i=0;i<2;++i){mix(f.anchorVisible[i]);if(f.anchorVisible[i]){mix(int(f.anchors[i].x*(w-1)));mix(int(f.anchors[i].y*(h-1)));}}
@@ -126,10 +129,11 @@ public:
     for(int i=0;i<menu::rows(f.page)*3;i++){
      int col=i%3,row=i/3;
      RECT tile{left+(right-left)*col/3,top+(bottom-top)*row/menu::rows(f.page),left+(right-left)*(col+1)/3-3,top+(bottom-top)*(row+1)/menu::rows(f.page)-3};
-     const bool on=i==(f.page==2?1:f.page)||i==f.selected;
+     const bool on=(f.page!=3&&i==(f.page==2?1:f.page))||i==f.selected;
      fill(tile,i==hover?RGB(76,99,102):on?RGB(35,91,77):RGB(39,49,54));
      SetTextColor(surface,i==8&&f.page==1?RGB(255,154,136):on?RGB(169,255,209):RGB(235,238,230));
-     DrawTextW(surface,menu::label(f.page,i),-1,&tile,flags|DT_CENTER);
+     const wchar_t* caption=f.page==3&&i>=3&&i<=8?f.surfaceLabels[i-3].c_str():menu::label(f.page,i);
+     DrawTextW(surface,caption,-1,&tile,flags|DT_CENTER);
     }
     }
    if(f.cursor){

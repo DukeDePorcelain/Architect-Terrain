@@ -45,17 +45,18 @@ int main(){
  init(b);CHECK(status().supported);find_fn=find_mock;register_fn=reg_mock;
  CHECK(begin(100));Target t{};t.valid=true;t.x=251000;t.action=3;update(t,100);tick(100);
  CHECK(variables.size()==Count&&val(Active)==1&&val(Session)==1&&val(X)==251000&&val(ActionId)==3);
- val(Ready)=1;val(Ack)=0;tick(150);CHECK(status().ready);
+ val(Ready)=1;val(Ack)=0;tick(150);CHECK(status().ready);CHECK(status().protocol==0&&!command(GroupCopy,0,t,151));
  CHECK(command(Place,0,t,152));Target t2=t;t2.x=270000;update(t2,170);tick(200);
  CHECK(val(Seq)==1&&val(Op)==Place&&val(X)==251000&&val(ActionId)==3);
  val(Ack)=1;val(Result)=1;val(Reason)=0;val(Receipt)=73;val(PreviewState)=2;val(AimUid)=4;val(PreviewReason)=5;val(PreviewBuildSerial)=12;val(PreviewCpuMs)=17;tick(250);CHECK(!status().busy&&status().result==1&&val(X)==270000&&status().completed.receipt==73&&status().preview==2&&status().aimUid==4&&status().previewReason==5&&status().previewBuildSerial==12&&status().previewCpuMs==17);
  freecam::active=false;tick(300);CHECK(val(Active)==0&&!wanted());
  freecam::active=true;CHECK(begin(350));update(t,350);tick(350);CHECK(val(Session)==2&&val(Active)==1);
- val(Ready)=2;val(Ack)=0;tick(400);CHECK(status().ready);
- CHECK(command(Delete,0,t,401));update(t,500);tick(500); // still pending
- update(t,810);tick(810);CHECK(status().busy);update(t,2700);tick(2700);CHECK(val(Active)==0&&status().fault);
- stop();CHECK(begin(2750));update(t,2750);tick(2750);CHECK(val(Session)==3);
+ val(Ready)=2;val(Ack)=0;val(Protocol)=SceneProtocol;tick(400);CHECK(status().ready&&status().protocol==SceneProtocol);
+ CHECK(command(GroupCopy,0,t,401));update(t,450);tick(450);CHECK(val(Op)==GroupCopy);val(Ack)=1;val(Result)=1;update(t,500);tick(500);CHECK(!status().busy);
+ CHECK(command(Delete,0,t,501));update(t,550);tick(550); // still pending
+ update(t,810);tick(810);CHECK(status().busy);update(t,2800);tick(2800);CHECK(val(Active)==0&&status().fault);
+ stop();CHECK(begin(2850));update(t,2850);tick(2850);CHECK(val(Session)==3);
  // foreign lifetime/vtable mismatch must not invoke/write through it
- variables.at(names[X])->vt=123;tick(2800);CHECK(status().fault&&!status().supported);
+ variables.at(names[X])->vt=123;tick(2900);CHECK(status().fault&&!status().supported);
  std::puts("PASS: actual CVar bridge with fake console, registration, ACK, frozen target, capture expiry, timeout, vtable refusal");
 }

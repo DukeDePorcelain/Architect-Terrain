@@ -1,64 +1,65 @@
-param([string]$GameBin = 'D:\Kingdom Come Deliverance II\Bin\Win64MasterMasterSteamPGO')
-$ErrorActionPreference = 'Stop'
-if (Get-Process -Name 'KingdomCome','KingdomComeDeliverance2' -ErrorAction SilentlyContinue) { throw 'Close KCD2 first.' }
-$backups = @(Get-ChildItem -LiteralPath $GameBin -Directory -Filter 'ArchitectAlpha18Rev7-backup.*' | Sort-Object Name -Descending)
-$previous = @($backups | ForEach-Object { Join-Path $_.FullName 'ArchitectTerrainAlpha18Rev6.asi.disabled' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
-if ($previous.Count -ne 1) { throw 'No Rev6 backup found; nothing changed.' }
-$alpha18 = Join-Path $GameBin 'ArchitectTerrainAlpha18Rev7.asi'
-$old = Join-Path $GameBin 'ArchitectTerrainAlpha18Rev6.asi'
-if (Test-Path -LiteralPath $old) { throw 'Alpha18 already exists; inspect ASIs first.' }
-$other = @(Get-ChildItem -LiteralPath $GameBin -File -Filter 'ArchitectTerrain*.asi' | Where-Object { $_.Name -notin @('ArchitectTerrain.asi','ArchitectTerrainAlpha18Rev7.asi') })
-if ($other.Count -gt 0) { throw 'Other terrain experimental ASI active; inspect game folder before rollback.' }
-$folder=Split-Path -Parent $previous[0]
-$metaPath=Join-Path $folder 'builder-install.json'
-if (!(Test-Path -LiteralPath $metaPath)) {throw 'Builder rollback metadata missing; no files changed.'}
-$meta=Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
-$expectedPak=Join-Path (Split-Path -Parent (Split-Path -Parent $GameBin)) 'Mods\architect\Data\architect.pak'
-if ($meta.destination -ne $expectedPak -or !(Test-Path -LiteralPath $expectedPak) -or (Get-FileHash -LiteralPath $expectedPak).Hash -ne $meta.installedHash) {throw 'Builder PAK changed after install; manual rollback required, no files changed.'}
-$pakBackup=Join-Path $folder 'architect.pak.original'
-if ($meta.original -and !(Test-Path -LiteralPath $pakBackup)) {throw 'Original Builder PAK backup missing.'}
-$stamp = [guid]::NewGuid().ToString('N')
-$staged = Join-Path $GameBin ("ArchitectTerrainAlpha18Rev6.rollback." + $stamp)
-$disabled = $alpha18 + '.disabled.' + $stamp
-try {
-  Copy-Item -LiteralPath $previous[0] -Destination $staged
-  if ((Get-FileHash -LiteralPath $staged).Hash -ne (Get-FileHash -LiteralPath $previous[0]).Hash) { throw 'Rollback hash mismatch' }
-  if (Test-Path -LiteralPath $alpha18) { Move-Item -LiteralPath $alpha18 -Destination $disabled }
-  Move-Item -LiteralPath $staged -Destination $old
-  if ($meta.original) {
-    $pakStage=$expectedPak+'.rollback.'+$stamp
-    Copy-Item -LiteralPath $pakBackup -Destination $pakStage
-    [IO.File]::Replace($pakStage,$expectedPak,(Join-Path $folder ("architect.alpha18rev7."+ $stamp +".pak.disabled")))
-  } else {
-    Move-Item -LiteralPath $expectedPak -Destination (Join-Path $folder ("architect.alpha18rev7."+ $stamp +".pak.disabled"))
-    # New empty manifest/cfg are safe to leave; PAK removed.
-  }
-} catch {
-  if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged }
-  if ((Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $disabled)) {Remove-Item -LiteralPath $old -Force}
-  if ((Test-Path -LiteralPath $disabled) -and !(Test-Path -LiteralPath $alpha18) -and !(Test-Path -LiteralPath $old)) {
-    Move-Item -LiteralPath $disabled -Destination $alpha18
-  }
-  throw
+param(
+ [string]$GameBin='D:\Kingdom Come Deliverance II\Bin\Win64MasterMasterSteamPGO',
+ [string]$Backup
+)
+$ErrorActionPreference='Stop'
+function Hash([string]$p){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash}
+if(Get-Process -Name 'KingdomCome','KingdomComeDeliverance2' -ErrorAction SilentlyContinue){throw 'Close KCD2 first.'}
+$GameBin=(Resolve-Path -LiteralPath $GameBin).Path
+$newName='ArchitectTerrainAlpha19Scene.asi'
+$new=Join-Path $GameBin $newName
+$pak=Join-Path (Split-Path -Parent (Split-Path -Parent $GameBin)) 'Mods\architect\Data\architect.pak'
+if(!(Test-Path -LiteralPath $new -PathType Leaf)){throw 'Expected active Alpha19 Scene ASI.'}
+$activeHash=Hash $new;$activePakHash=Hash $pak
+if(!$Backup){
+ $candidates=@(Get-ChildItem -LiteralPath $GameBin -Directory -Filter 'ArchitectAlpha19Scene-backup.*' | Sort-Object LastWriteTime -Descending | Where-Object{
+  try{
+   $meta=Get-Content -LiteralPath (Join-Path $_.FullName 'install.json') -Raw | ConvertFrom-Json
+   $meta.new -eq $newName -and $meta.newHash -eq $activeHash -and $meta.pakInstalledHash -eq $activePakHash -and
+    $meta.old -in @('ArchitectTerrainAlpha18Rev7.asi','ArchitectTerrainAlpha19_1.asi') -and
+    (Test-Path -LiteralPath (Join-Path $_.FullName ($meta.old+'.disabled'))) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'architect.pak.original'))
+  }catch{$false}
+ })
+ if(!$candidates.Count){throw 'No matching rollback backup found; supply -Backup.'}
+ $Backup=$candidates[0].FullName
 }
-$tpvBackup = Join-Path (Split-Path -Parent $previous[0]) 'KCD2_TPVCamera.asi.disabled'
-$tpv = Join-Path $GameBin 'KCD2_TPVCamera.asi'
-if ((Test-Path -LiteralPath $tpvBackup -PathType Leaf) -and !(Test-Path -LiteralPath $tpv)) {
-  $tpvStage = $tpv + '.rollback.' + $stamp
-  Copy-Item -LiteralPath $tpvBackup -Destination $tpvStage
-  if ((Get-FileHash -LiteralPath $tpvStage).Hash -ne (Get-FileHash -LiteralPath $tpvBackup).Hash) {
-    Remove-Item -LiteralPath $tpvStage
-    Write-Warning 'TPV rollback hash mismatch; Alpha18 restored, TPV not restored.'
-  } else { Move-Item -LiteralPath $tpvStage -Destination $tpv }
+$m=Get-Content -LiteralPath (Join-Path $Backup 'install.json') -Raw | ConvertFrom-Json
+if($m.old -notin @('ArchitectTerrainAlpha18Rev7.asi','ArchitectTerrainAlpha19_1.asi') -or $m.new -ne $newName){throw 'Unexpected backup metadata.'}
+$old=Join-Path $GameBin $m.old;$saved=Join-Path $Backup ($m.old+'.disabled')
+$pakSaved=Join-Path $Backup 'architect.pak.original'
+if((Test-Path -LiteralPath $old) -or (Hash $saved) -ne $m.oldHash -or (Hash $pakSaved) -ne $m.pakOriginalHash -or $activeHash -ne $m.newHash -or $activePakHash -ne $m.pakInstalledHash){throw 'Backup or active ASI/PAK mismatch. Nothing changed.'}
+$conflicts=@(Get-ChildItem -LiteralPath $GameBin -File -Filter 'ArchitectTerrain*.asi' | Where-Object {$_.Name -notin @('ArchitectTerrain.asi',$newName)})
+if($conflicts.Count){throw 'Conflicting active ASI; nothing changed.'}
+$tag=[guid]::NewGuid().ToString('N')
+$oldStage=Join-Path $GameBin ('ArchitectAlpha19Rollback.stage.'+$tag)
+$pakStage=$pak+'.rollback.'+$tag
+$disabled=Join-Path $Backup ($newName+'.disabled.'+$tag)
+$pakNew=Join-Path $Backup ('architect.pak.scene.'+$tag)
+$swapped=$false;$newMoved=$false;$oldMoved=$false
+try{
+ Copy-Item -LiteralPath $saved -Destination $oldStage
+ Copy-Item -LiteralPath $pakSaved -Destination $pakStage
+ Copy-Item -LiteralPath $pak -Destination $pakNew
+ if((Hash $oldStage) -ne $m.oldHash -or (Hash $pakStage) -ne $m.pakOriginalHash -or (Hash $pakNew) -ne $activePakHash -or (Hash $new) -ne $activeHash -or (Hash $pak) -ne $activePakHash){throw 'Rollback stage hash mismatch.'}
+ if(Get-Process -Name 'KingdomCome','KingdomComeDeliverance2' -ErrorAction SilentlyContinue){throw 'Game launched during staging.'}
+ Move-Item -LiteralPath $new -Destination $disabled;$newMoved=$true
+ [IO.File]::Replace($pakStage,$pak,[NullString]::Value);$swapped=$true
+ if((Hash $pak) -ne $m.pakOriginalHash){throw 'Restored PAK hash mismatch.'}
+ Move-Item -LiteralPath $oldStage -Destination $old;$oldMoved=$true
+ if((Hash $old) -ne $m.oldHash){throw 'Restored ASI hash mismatch.'}
+}catch{
+ $rollbackError=$_
+ if($oldMoved -and (Test-Path -LiteralPath $old)){Move-Item -LiteralPath $old -Destination (Join-Path $Backup ($m.old+'.failed.'+$tag))}
+ $currentPakHash=if(Test-Path -LiteralPath $pak -PathType Leaf){Hash $pak}else{''}
+ if($newMoved -and ($swapped -or $currentPakHash -eq $m.pakOriginalHash -or !$currentPakHash)){
+  $recover=$pak+'.recover.'+$tag
+  Copy-Item -LiteralPath $pakNew -Destination $recover
+  if(Test-Path -LiteralPath $pak){[IO.File]::Replace($recover,$pak,[NullString]::Value)}else{[IO.File]::Move($recover,$pak)}
+  if((Hash $pak) -ne $activePakHash){throw "PAK recovery failed. Backup: $Backup"}
+ }
+ if($newMoved -and ((Hash $pak) -ne $activePakHash)){throw "PAK has unexpected contents. Scene ASI remains disabled; backup: $Backup"}
+ if($newMoved -and !(Test-Path -LiteralPath $new)){Move-Item -LiteralPath $disabled -Destination $new}
+ foreach($p in @($oldStage,$pakStage)){if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p}}
+ throw $rollbackError
 }
-$grassBackup = Join-Path $folder 'ArchitectGrass.asi.disabled'
-$grass = Join-Path $GameBin 'ArchitectGrass.asi'
-if ((Test-Path -LiteralPath $grassBackup -PathType Leaf) -and !(Test-Path -LiteralPath $grass)) {
-  $grassStage = $grass + '.rollback.' + $stamp
-  Copy-Item -LiteralPath $grassBackup -Destination $grassStage
-  if ((Get-FileHash -LiteralPath $grassStage).Hash -ne (Get-FileHash -LiteralPath $grassBackup).Hash) {
-    Remove-Item -LiteralPath $grassStage
-    Write-Warning 'Grass rollback hash mismatch; old Grass not restored.'
-  } else { Move-Item -LiteralPath $grassStage -Destination $grass }
-}
-Write-Host 'Alpha18 Rev6 restored. Profiles unchanged.' -ForegroundColor Green
+Write-Host "Previous ASI and PAK restored: $($m.old). Existing saved edits were NOT reset." -ForegroundColor Green

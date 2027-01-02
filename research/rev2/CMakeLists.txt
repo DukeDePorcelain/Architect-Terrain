@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(ArchitectSurfaceRev2Offline LANGUAGES CXX)
+enable_testing()
+add_executable(test_surface_rebuild_preflight ../../alpha18/test_surface_rebuild_preflight.cpp)
+target_compile_features(test_surface_rebuild_preflight PRIVATE cxx_std_17)
+add_test(NAME test_surface_rebuild_preflight COMMAND test_surface_rebuild_preflight)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+ add_executable(test_native_surface_rebuild test_native_surface_rebuild.cpp)
+ target_compile_features(test_native_surface_rebuild PRIVATE cxx_std_17)
+ # Deliberately not registered as a test without the exact user-provided DLL.
+endif()

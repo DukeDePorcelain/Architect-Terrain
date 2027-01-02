@@ -82,6 +82,7 @@ struct GameIo {
   return WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(address),&value,sizeof value,&written)&&written==sizeof value;
  }
 };
+#include "surface_material_win.hpp"
 #include "proc_sync_win.hpp"
 #include "merged_sync_win.hpp"
 static bool empty_queues(uintptr_t terrain){
@@ -280,9 +281,9 @@ static DWORD WINAPI run(void*){
  const persistence::fs::path gameBin(std::wstring(path,slash-path));
  // Rev7 never enables the experimental render-job wait.
  merged_sync::allowAcceleration=false;
- if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha18Rev7.log"))return 0;
+ if(wcscpy_s(slash+1,remaining,L"ArchitectTerrainAlpha19Scene.log"))return 0;
  FILE*f=nullptr;if(_wfopen_s(&f,path,L"w")||!f)return 0;
- fprintf(f,"Architect Terrain Alpha18 Rev7 Final Polish | construction and flight editor | Alpha16 persistent terrain profiles\n");fflush(f);
+ fprintf(f,"Architect Alpha19 Scene Tools | read-only Surface API | group, scatter, segment paths\n");fflush(f);
  Runtime rt{};
  for(int i=0;i<120&&!rt.base;++i){rt.base=(uintptr_t)GetModuleHandleW(L"WHGame.dll");if(!rt.base)Sleep(1000);}
  if(!rt.base||!verify_build(f,rt.base)){fprintf(f,"STOP unsupported game\n");fclose(f);return 0;}
@@ -296,12 +297,14 @@ static DWORD WINAPI run(void*){
   (unsigned long long)profile.generation,profile.sectors.size(),profile.count());
  Overlay overlay,worldOverlay;if(!overlay.init(self)||!worldOverlay.init(self)){fprintf(f,"STOP overlay unavailable; no writes\n");fclose(f);return 0;}
  if(!refresh::install(f,rt.base)){fprintf(f,"STOP hook refused; no writes\n");fclose(f);return 0;}
+ const bool materialSupported=material_live::anchors(rt.base);
+ fprintf(f,"SURFACE anchors=%s liveWrites=0 textureRefresh=unverified\n",materialSupported?"PASS":"FAIL");
  freecam::install(f,rt.base);
  construction_bridge::init(rt.base);
  grass_bridge::init(rt.base);
  fprintf(f,"GRASS bridge=%s\n",grass_bridge::wanted()?"PASS":"disabled");
  fprintf(f,"CONSTRUCTION console anchors=%s\n",construction_bridge::status().supported?"PASS":"FAIL");
- fprintf(f,"READY Rev7 Ctrl+Shift+F9 editor; RMB look; Tab menu; Ctrl+Z/Y/S; Esc exit\n");fflush(f);
+ fprintf(f,"READY Alpha19 Scene Tools Ctrl+Shift+F9 editor; RMB look; Tab menu; Ctrl+Z/Y/S; Esc exit\n");fflush(f);
 
  brush::Editor editor;brush::Controls controls;Layout prior{};bool had=false,enabled=false;
  persistence::Scheduler scheduler;
@@ -332,6 +335,25 @@ static DWORD WINAPI run(void*){
  construction::CatalogInput catalogInput;
  at::RayHit browseHit{};at::Camera browseCam{};ATStatus browseStatus=AT_NOT_READY;uint64_t browseTime=0;int browseWidth=0;bool browseCache=false;
  bool openMenu=false,catalog=false,blockClick=true,grassRestore=false,pendingPick=false;
+ bool materialMode=false,materialPick=false,materialLocal=false,materialHavePalette=false;
+ int materialSelected=-1,materialPage=0,materialStrength=100,materialRadius=5;
+ material::Palette materialPalette{};
+ material_live::Catalog materialCatalog;
+ uint64_t nextMaterialCatalog=0;
+ std::wstring materialStatus=L"Покрытия: только просмотр, без записи";
+ auto materialIds=[&](){
+  std::vector<int> ids;
+  for(const auto&e:materialCatalog)
+   if(!materialLocal||(materialHavePalette&&material::slot_for(materialPalette,e.id)>=0))ids.push_back(e.id);
+  return ids;
+ };
+ auto selectMaterial=[&](int id){
+  materialSelected=id;materialStatus=L"Предпросмотр: "+material_live::name(materialCatalog,id)+L" (ЛКМ по земле)";
+ };
+ auto clearMaterial=[&](){
+  materialMode=materialPick=materialLocal=materialHavePalette=false;materialCatalog.clear();
+  materialPage=0;materialSelected=-1;nextMaterialCatalog=0;materialStatus=L"Покрытия: только просмотр, без записи";
+ };
  int pickAction=0;
  bool building=false,buildChordWas=false,buildMouseWas=true;
  bool suspended=false,resumeMenu=false,resumeBuild=false,strokeHeld=false;
@@ -372,7 +394,7 @@ static DWORD WINAPI run(void*){
   }
   fprintf(f,"HISTORY undo=%zu redo=%zu blocked=%d\n",timeline.undo_size(),timeline.redo_size(),int(timeline.blocked()));
  };
- auto resetWorldHistory=[&](){timeline.clear();sessionStarted=false;sessionBuild=false;remotePending=remoteSent=historyPartial=bridgeHistoryPause=false;historyGroup=0;cancelTerrain=cancelBuild=cancelSent=false;};
+ auto resetWorldHistory=[&](){clearMaterial();timeline.clear();sessionStarted=false;sessionBuild=false;remotePending=remoteSent=historyPartial=bridgeHistoryPause=false;historyGroup=0;cancelTerrain=cancelBuild=cancelSent=false;};
  auto finishSession=[&](){editor.clear_history();timeline.clear();historyPartial=false;remotePending=remoteSent=false;historyGroup=0;say(L"Session rolled back");fprintf(f,"SESSION rollback complete epoch=%d\n",editEpoch);};
  int grassStatusWas=-2,grassAppliedWas=-1,grassLuaWas=-100,grassDesiredWas=-1,previewWas=-99,aimWas=-1,previewReasonWas=-99,previewBuildWas=0;unsigned grassReceivedWas=0;
  for(;;){
@@ -412,10 +434,10 @@ static DWORD WINAPI run(void*){
   if(fire[Toggle]){enabled=!enabled;
    if(enabled&&!sessionStarted){sessionStarted=true;sessionBaseline=profile;fprintf(f,"SESSION checkpoint generation=%llu records=%zu\n",(unsigned long long)profile.generation,profile.count());cancelPatches.clear();cancelIndex=0;editor.clear_history();timeline.clear();++editEpoch;if(editEpoch<=0||editEpoch>16000000)editEpoch=1;sessionBuild=false;cancelTerrain=cancelBuild=cancelSent=false;historyGroup=0;confirmUntil=0;}
    else saveProfile();if(!enabled){freecam::stop();stamp.reset();}fprintf(f,"BRUSH MODE %d\n",int(enabled));say(enabled?L"Brush mode ON":L"Ctrl+Shift+F9: brush mode");}
-  if(enabled&&!cancelTerrain&&!cancelBuild&&fire[RadiusUp])radius=std::min(brush::MaxRadius,radius+1);
-  if(enabled&&!cancelTerrain&&!cancelBuild&&fire[RadiusDown])radius=std::max(brush::MinRadius,radius-1);
-  if(enabled&&fire[StrengthUp])strength=std::min(int(sizeof Strengths/sizeof*Strengths)-1,strength+1);
-  if(enabled&&fire[StrengthDown])strength=std::max(0,strength-1);
+  if(enabled&&!cancelTerrain&&!cancelBuild&&fire[RadiusUp]){if(materialMode)materialRadius=std::min(brush::MaxRadius,materialRadius+1);else radius=std::min(brush::MaxRadius,radius+1);}
+  if(enabled&&!cancelTerrain&&!cancelBuild&&fire[RadiusDown]){if(materialMode)materialRadius=std::max(brush::MinRadius,materialRadius-1);else radius=std::max(brush::MinRadius,radius-1);}
+  if(enabled&&fire[StrengthUp]){if(materialMode)materialStrength=std::min(100,materialStrength+10);else strength=std::min(int(sizeof Strengths/sizeof*Strengths)-1,strength+1);}
+  if(enabled&&fire[StrengthDown]){if(materialMode)materialStrength=std::max(10,materialStrength-10);else strength=std::max(0,strength-1);}
 
   GameIo io{rt,{},{}};
   const bool world=rt.current(io.l);
@@ -438,7 +460,7 @@ static DWORD WINAPI run(void*){
   if(esc||(!world&&!suspended)||!enabled){
    if(enabled){saveProfile();fprintf(f,"EDITOR exit pendingGrassCells=%u\n",merged_sync::pendingCells.load());}suspended=false;resumeBuild=false;cancelTerrain=cancelBuild=cancelSent=false;historyGroup=0;
    if(remotePending||building){bridgeHistoryPause=false;construction_bridge::stop();logCompletion(construction_bridge::status().completed);remotePending=remoteSent=false;}
-   enabled=false;openMenu=catalog=pendingPick=grassTool=false;pickAction=0;blockClick=true;
+   enabled=false;materialMode=materialPick=false;openMenu=catalog=pendingPick=grassTool=false;pickAction=0;blockClick=true;
   }else if(suspended&&world&&focused&&!needRelease){
    if(freecam::start(window,true)){suspended=false;openMenu=resumeMenu;flightStarted=now;blockClick=true;paletteMouseWas=true;fprintf(f,"FOCUS resumed\n");}
   }else if(fire[Toggle]){
@@ -456,7 +478,7 @@ static DWORD WINAPI run(void*){
   }
   const bool buildChord=focused&&!needRelease&&chord('B');
   if(buildChord&&!buildChordWas&&!catalog&&flying.active&&world&&enabled&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending&&!construction_bridge::status().busy){
-   catalog=pendingPick=false;pickAction=0;blockClick=true;if(building){grassTool=false;building=false;construction_bridge::stop();say(L"Terrain mode");}
+   materialMode=materialPick=false;catalog=pendingPick=false;pickAction=0;blockClick=true;if(building){grassTool=false;building=false;construction_bridge::stop();say(L"Terrain mode");}
    else if(!profileFault&&!saveFailed&&construction_bridge::begin(now,editEpoch)){grassTool=false;building=true;sessionBuild=true;say(L"Construction: waiting for Lua bridge");}
    else say(L"Construction unavailable: console anchor/ownership refused");
    stamp.reset();buildMouseWas=true;buildEachKey([&](int k){buildKeys[k]=down(k);});flying=freecam::status();
@@ -483,15 +505,25 @@ static DWORD WINAPI run(void*){
   if(looking||!focused||!world||suspended)browseCache=false;
   const bool mouse=focused&&!needRelease&&!looking&&!down(VK_CONTROL)&&!down(VK_MENU)&&(down(VK_LBUTTON)||freecam::leftButton.load());
   const int w=int(rect.right-rect.left),h=int(rect.bottom-rect.top);
-  const int menuPage=building?(grassTool?2:1):0;
+  const int menuPage=materialMode?3:building?(grassTool?2:1):0;
+  if(materialMode&&world&&focused&&!suspended&&now>=nextMaterialCatalog&&materialCatalog.empty()){
+   nextMaterialCatalog=now+1000;
+   bool catalogReady=false;try{catalogReady=material_live::catalog(io,materialCatalog);}catch(...){materialCatalog.clear();}
+   if(catalogReady){
+    fprintf(f,"SURFACE catalog count=%zu\n",materialCatalog.size());
+    for(const auto&e:materialCatalog)fprintf(f,"SURFACE type id=%u name=%s\n",unsigned(e.id),e.name.c_str());
+    if(materialSelected<0){materialSelected=materialCatalog.front().id;if(!materialPick)selectMaterial(materialSelected);}
+   }else materialStatus=L"Каталог пока недоступен — загрузите мир";
+  }
   const bool overMenu=flying.panel&&!catalog&&menu::screen_panel(flying.pointer.x,flying.pointer.y,w,h,menuPage);
   const bool overUi=overMenu||catalog;
   freecam::typing=catalog;
   int catalogScroll=0;
   if(!catalog){catalogInput.clear();browseCache=false;}
   if(flying.active&&!catalog){
-   radius=std::clamp(radius+freecam::brushDelta.exchange(0),int(brush::MinRadius),int(brush::MaxRadius));
-   strength=std::clamp(strength+freecam::strengthDelta.exchange(0),0,int(sizeof Strengths/sizeof*Strengths)-1);
+   const int rd=freecam::brushDelta.exchange(0),sd=freecam::strengthDelta.exchange(0);
+   if(materialMode){materialRadius=std::clamp(materialRadius+rd,int(brush::MinRadius),int(brush::MaxRadius));materialStrength=std::clamp(materialStrength+sd*10,10,100);}
+   else{radius=std::clamp(radius+rd,int(brush::MinRadius),int(brush::MaxRadius));strength=std::clamp(strength+sd,0,int(sizeof Strengths/sizeof*Strengths)-1);}
   }else{catalogScroll=catalog?-freecam::brushDelta.exchange(0):0;if(!catalog)freecam::brushDelta=0;freecam::strengthDelta=0;}
   const bool ctrl=focused&&!needRelease&&down(VK_CONTROL)&&!down(VK_MENU)&&!catalog;
   const bool uz=ctrl&&down('Z'),ry=ctrl&&down('Y'),ss=ctrl&&down('S');
@@ -499,15 +531,16 @@ static DWORD WINAPI run(void*){
   if(flying.active&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending&&ry&&!shortcutRedo)fire[Redo]=true;
   if(flying.active&&ss&&!shortcutSave){saveProfile();say(saveFailed?L"Save failed":construction_bridge::status().busy?L"Terrain saved; construction pending":L"Profile saved");}
   shortcutUndo=uz;shortcutRedo=ry;shortcutSave=ss;
-  if(strokeHeld&&(!mouse||looking||overUi||building||!flying.active||cancelTerrain||cancelBuild||historyGroup||remotePending)){editor.end_stroke();strokeHeld=false;saveProfile();}
+  if(strokeHeld&&(!mouse||looking||overUi||materialMode||building||!flying.active||cancelTerrain||cancelBuild||historyGroup||remotePending)){editor.end_stroke();strokeHeld=false;saveProfile();}
   if(looking){stamp.reset();blockClick=true;}
   if(cancelTerrain||cancelBuild){blockClick=true;stamp.reset();}
   int directTool=-1;
+  const bool materialClick=materialMode&&flying.active&&!overUi&&mouse&&!paletteMouseWas&&!blockClick&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending;
   for(int i=0;i<6;i++){
    bool held=focused&&down('1'+i);
    if(flying.active&&!needRelease&&!catalog&&!looking&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!remotePending&&held&&!digitsWas[i]&&!down(VK_CONTROL)&&!down(VK_MENU)){
-    if(i==0&&!construction_bridge::status().busy){if(building)construction_bridge::stop();bridgeHistoryPause=false;building=grassTool=false;pickAction=0;stamp.reset();}
-    else if(i==1&&!building&&!saveFailed&&!profileFault&&construction_bridge::begin(now,editEpoch)){building=true;sessionBuild=true;grassTool=false;buildMouseWas=true;pickAction=0;stamp.reset();buildEachKey([&](int k){buildKeys[k]=down(k);});}
+    if(i==0&&!construction_bridge::status().busy){if(materialMode)blockClick=true;materialMode=materialPick=false;if(building)construction_bridge::stop();bridgeHistoryPause=false;building=grassTool=false;pickAction=0;stamp.reset();}
+    else if(i==1&&!building&&!saveFailed&&!profileFault&&construction_bridge::begin(now,editEpoch)){materialMode=materialPick=false;building=true;sessionBuild=true;grassTool=false;buildMouseWas=true;pickAction=0;stamp.reset();buildEachKey([&](int k){buildKeys[k]=down(k);});}
    }
    digitsWas[i]=held;
   }
@@ -522,19 +555,41 @@ static DWORD WINAPI run(void*){
    else if(i==2){
     if(now>confirmUntil){confirmUntil=now+5000;say(L"Click Cancel all again within 5 seconds");}
     else if(editor.locked()||profileFault||saveFailed||!persistence::session_delta(profile,sessionBaseline,cancelPatches)){confirmUntil=0;say(L"Session rollback refused: invalid profile");}
-    else {confirmUntil=0;cancelIndex=0;cancelRetryAt=0;cancelTerrain=true;cancelBuild=false;returnToTerrain=!building;historyGroup=0;timeline.block();editor.end_stroke();strokeHeld=false;saveProfile();if(building){construction_bridge::stop();building=false;}say(L"Rolling back this editing session");}
+    else {materialMode=materialPick=false;confirmUntil=0;cancelIndex=0;cancelRetryAt=0;cancelTerrain=true;cancelBuild=false;returnToTerrain=!building;historyGroup=0;timeline.block();editor.end_stroke();strokeHeld=false;saveProfile();if(building){construction_bridge::stop();building=false;}say(L"Rolling back this editing session");}
    }else if(i>=0&&i<2){
-    pendingPick=false;pickAction=0;
+    pendingPick=false;pickAction=0;materialMode=materialPick=false;
     if(i==0){if(building)construction_bridge::stop();bridgeHistoryPause=false;building=grassTool=false;}
     else if(!profileFault&&!saveFailed&&(building||construction_bridge::begin(now,editEpoch))){
      building=true;sessionBuild=true;grassTool=false;grassRestore=false;
      buildEachKey([&](int k){buildKeys[k]=down(k);});
     }else say(L"Construction unavailable");
    }else if(i==12||i==13){fire[i==12?Undo:Redo]=true;}
+   else if(menuPage==3){
+    auto ids=materialIds();
+    if(i>=3&&i<=8){const size_t index=size_t(materialPage)*6+size_t(i-3);
+     if(index<ids.size()){materialPick=false;selectMaterial(ids[index]);}
+    }else if(i==9)materialPage=std::max(0,materialPage-1);
+    else if(i==10&&size_t(materialPage+1)*6<ids.size())++materialPage;
+    else if(i==11){materialPick=true;materialStatus=L"Пипетка: ЛКМ по земле";}
+    else if(i==15||i==16)materialRadius=std::clamp(materialRadius+(i==15?-1:1),int(brush::MinRadius),int(brush::MaxRadius));
+    else if(i==17){materialLocal=!materialLocal;materialPage=0;materialStatus=materialLocal?L"Локальные покрытия последней точки":L"Все покрытия мира";}
+    else if(i==18||i==19)materialStrength=std::clamp(materialStrength+(i==18?-10:10),10,100);
+    else if(i==20){saveProfile();say(saveFailed?L"Save failed":L"Profile saved");}
+   }
+   else if(i==17&&!building){
+    if(materialSupported){materialMode=true;materialPick=true;materialPage=0;materialStatus=L"Покрытия: пипетка, ЛКМ по земле";stamp.reset();}
+    else say(L"Surface API: неподдерживаемая версия DLL");
+   }
+   else if(menuPage==1&&i>=18&&i<=23){
+    if(!state.ready||state.protocol!=construction::SceneProtocol)say(L"Требуется совместимый Lua-мост");
+    else if(i==18){pickAction=5;say(L"Закройте меню, ЛКМ по объектам группы");}
+    else if(i==19||i==20)menuOp=i==19?construction::GroupCopy:construction::GroupMove;
+    else if(i==21)menuOp=construction::ScatterCycle;
+    else{menuOp=construction::ScatterRadius;menuArg=i==22?-1:1;}
+   }
    else if(i>=15&&i<=17){
     if(!building){
-     if(i==17){saveProfile();say(saveFailed?L"Save failed":L"Profile saved");}
-     else strength=std::clamp(strength+(i==15?-1:1),0,int(sizeof Strengths/sizeof*Strengths)-1);
+     strength=std::clamp(strength+(i==15?-1:1),0,int(sizeof Strengths/sizeof*Strengths)-1);
     }else if(!grassTool&&state.ready){
      if(i==17)pickAction=4;
      else{menuOp=construction::Height;menuArg=i==15?-1:1;}
@@ -636,7 +691,7 @@ static DWORD WINAPI run(void*){
    if(!flying.active||flightView)mismatchFrames=0;else ++mismatchFrames;
    if(flying.active&&!flightView&&mismatchFrames>=15&&now>=flightStarted+1500){freecam::stop();enabled=false;stamp.reset();say(L"Flight camera overwritten - disable other camera mods");fprintf(f,"FLIGHT lost camera ownership\n");}
    bool mouseStamp=false;
-   if(blockClick||pendingPick||buildChord||building||!flying.active||overUi||looking||profileFault||saveFailed||editor.locked()||directTool>=0||cancelTerrain||cancelBuild||historyGroup||remotePending||historyPartial||timeline.blocked())stamp.reset();
+   if(materialMode||blockClick||pendingPick||buildChord||building||!flying.active||overUi||looking||profileFault||saveFailed||editor.locked()||directTool>=0||cancelTerrain||cancelBuild||historyGroup||remotePending||historyPartial||timeline.blocked())stamp.reset();
    else if(flightView)mouseStamp=stamp.tick(mouse,true,now); // skip transient camera-read races without losing a held stroke
    const double browseX=std::clamp(680.0/std::max(1,w),.72,.87);
    const auto chosenRay=flying.active?flight::cursor_ray(cam,catalog?browseX:flying.pointer.x,catalog?.64:flying.pointer.y):cam.forward;
@@ -666,7 +721,7 @@ static DWORD WINAPI run(void*){
     const bool newAck=cs.completed.event!=uiBuildEvent;uiBuildEvent=cs.completed.event;
     if(newAck&&cs.completed.result==1&&cs.completed.packet.session==cs.session){
      if(cs.completed.packet.op==SearchSelect){catalog=false;catalogInput.clear();freecam::typing=false;blockClick=true;}
-     if(cs.completed.packet.op==Move||cs.completed.packet.op==Duplicate)pickAction=0;
+     if(cs.completed.packet.op==Move||cs.completed.packet.op==Duplicate||cs.completed.packet.op==GroupCopy||cs.completed.packet.op==GroupMove||cs.completed.packet.op==ScatterCycle||cs.completed.packet.op==ScatterRadius)pickAction=0;
     }
     logCompletion(cs.completed);
     // Remote history executed from Terrain uses a temporary hidden lane.
@@ -713,7 +768,7 @@ static DWORD WINAPI run(void*){
       else if(edge['G'])op=Grid;else if(edge['L'])op=Line;
       else if(edge['M']){pickAction=1;}else if(edge[VK_DELETE]||edge['K']){pickAction=2;}else if(edge['C']){pickAction=4;}
       else if(edge[VK_PRIOR]){op=Height;arg=1;}else if(edge[VK_NEXT]){op=Height;arg=-1;}
-      else if(mouseEdge&&(pickAction==1||pickAction==2||pickAction==4)){if(cameraOk&&cs.aimUid>0){op=pickAction==1?Move:pickAction==2?Delete:Duplicate;arg=cs.aimUid;}else say(L"Наведите на свой объект до подсветки цели");}
+      else if(mouseEdge&&(pickAction==1||pickAction==2||pickAction==4||pickAction==5)){if(cameraOk&&cs.aimUid>0){op=pickAction==1?Move:pickAction==2?Delete:pickAction==5?GroupToggle:Duplicate;arg=cs.aimUid;}else say(L"Наведите на свой объект до подсветки цели");}
       else if(mouseEdge&&targetOk&&pickAction==0){if(cs.preview==1)op=Place;else say(L"Предпросмотр ещё не готов");}
      }
     }
@@ -747,6 +802,45 @@ static DWORD WINAPI run(void*){
     }
    }else{
    bool didEdit=false;
+   if(materialMode&&materialClick&&flightView&&!fire[Toggle]&&!esc&&!historyGroup&&!remotePending&&!cancelTerrain&&!cancelBuild){
+    try{if(!aim||hit.seamTransition||!surface.finish()||!io.live())materialStatus=L"Наведитесь на проверенную землю (3–60 м)";
+    else{
+     material::Blend blend{};material::Decode sampleStatus=material::Decode::Invalid;
+     if(!material_live::sample(io,hit.p.x,hit.p.y,blend,materialPalette,sampleStatus)){
+      materialStatus=L"Покрытие недоступно: сектор изменился";materialHavePalette=false;
+     }else{
+      materialHavePalette=true;
+      if(materialLocal)materialPage=0;
+      if(sampleStatus!=material::Decode::Ok)materialStatus=sampleStatus==material::Decode::Hole?L"Дыра в рельефе защищена":L"Неизвестный материал защищён";
+      else{
+       fprintf(f,"SURFACE sample x=%.3f y=%.3f primary=%u",hit.p.x,hit.p.y,unsigned(blend.primary));
+       for(unsigned k=0;k<blend.size;k++)fprintf(f," layer=%u:%u/15",unsigned(blend.layers[k].id),unsigned(blend.layers[k].weight));
+       fprintf(f,"\n");
+       if(materialPick){
+        selectMaterial(blend.primary);materialPick=false;
+        auto ids=materialIds();auto it=std::find(ids.begin(),ids.end(),materialSelected);
+        if(it!=ids.end())materialPage=int(it-ids.begin())/6;
+        materialStatus=L"Взято: "+material_live::name(materialCatalog,blend.primary)+L" — только просмотр";
+       }else{
+        material::Plan plan;
+        auto status=material::plan([&](int key,material::Sector&sector){return material_live::snapshot(io,key,sector);},
+          hit.p.x,hit.p.y,materialRadius,materialStrength/100.0,materialSelected,plan);
+        if(status==material::PlanStatus::Ok&&!io.live())status=material::PlanStatus::Unavailable;
+        fprintf(f,"SURFACE preview id=%d radius=%d intensity=%d status=%s cells=%zu liveWrites=0\n",
+         materialSelected,materialRadius,materialStrength,material::text(status),plan.edits.size());
+        if(status==material::PlanStatus::Ok)materialStatus=L"План: "+std::to_wstring(plan.edits.size())+L" ячеек • запись отключена";
+        else if(status==material::PlanStatus::Empty)materialStatus=L"Покрытие уже совпадает / вес слишком мал";
+        else if(status==material::PlanStatus::Seam)materialStatus=L"Граница сектора защищена";
+        else if(status==material::PlanStatus::PaletteMissing)materialStatus=L"Нет покрытия в локальной палитре";
+        else if(status==material::PlanStatus::LayerLimit)materialStatus=L"Более трёх слоёв: план отклонён";
+        else materialStatus=L"План отклонён: непроверенные данные";
+       }
+      }
+     }
+    }
+    }catch(...){materialStatus=L"Ошибка чтения покрытия — запись не выполнялась";fprintf(f,"SURFACE preview exception liveWrites=0\n");}
+    fflush(f);
+   }
    if(cancelTerrain&&(saveFailed||profileFault||editor.locked())){cancelTerrain=false;say(L"Partial rollback: profile or editor locked");}
    if(cancelTerrain&&cancelIndex>=cancelPatches.size()){
     cancelTerrain=false;saveProfile();
@@ -755,8 +849,8 @@ static DWORD WINAPI run(void*){
     else{finishSession();}
     saveProfile();
    }
-   const bool undo=!cancelTerrain&&historyGroup&&!groupRedo,redo=!cancelTerrain&&historyGroup&&groupRedo,apply=!cancelTerrain&&!cancelBuild&&!historyGroup&&!historyPartial&&!timeline.blocked()&&(fire[Apply]||mouseStamp),lower=!cancelTerrain&&!cancelBuild&&!historyGroup&&!historyPartial&&!timeline.blocked()&&fire[Lower];
-   const bool select=!cancelTerrain&&fire[ModeNext],pick=!cancelTerrain&&fire[PickLevel],slope=!cancelTerrain&&fire[PickSlope];
+   const bool undo=!cancelTerrain&&historyGroup&&!groupRedo,redo=!cancelTerrain&&historyGroup&&groupRedo,apply=!materialMode&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!historyPartial&&!timeline.blocked()&&(fire[Apply]||mouseStamp),lower=!materialMode&&!cancelTerrain&&!cancelBuild&&!historyGroup&&!historyPartial&&!timeline.blocked()&&fire[Lower];
+   const bool select=!materialMode&&!cancelTerrain&&fire[ModeNext],pick=!materialMode&&!cancelTerrain&&fire[PickLevel],slope=!materialMode&&!cancelTerrain&&fire[PickSlope];
    const int commands=int(select)+int(pick)+int(slope)+int(undo)+int(redo)+int(apply)+int(lower)+int(fire[PauseRestore])+int(cancelTerrain&&now>=cancelRetryAt);
    if(!cancelBuild&&!suspended&&!buildChord&&!fire[Toggle]&&!fire[PauseRestore]&&!esc&&directTool<0&&commands==1&&(!flying.requested||flightView)&&!looking&&(!overUi||undo||redo||cancelTerrain)){
     if(select){
@@ -859,11 +953,12 @@ static DWORD WINAPI run(void*){
     const double aspect=double(rect.right-rect.left)/double(rect.bottom-rect.top);
     frame.hit=std::abs((cam.tanX/cam.tanY)/aspect-1)<.15;
     for(unsigned i=0;i<at::RingPoints&&frame.hit;i++){
-     const double a=6.283185307179586*i/at::RingPoints,x=cx+std::cos(a)*radius,y=cy+std::sin(a)*radius;double z=0;
+     const double r=materialMode?materialRadius:radius;
+     const double a=6.283185307179586*i/at::RingPoints,x=cx+std::cos(a)*r,y=cy+std::sin(a)*r;double z=0;
      if(at::height_at(didEdit?updatedSurface:surface,x,y,z)==AT_OK)frame.visible[i]=at::project(cam,{x,y,z+.08},frame.points[i]);
     }
    }
-   if(!building&&cameraOk&&controls.mode==brush::Mode::Slope&&
+   if(!materialMode&&!building&&cameraOk&&controls.mode==brush::Mode::Slope&&
       std::abs((cam.tanX/cam.tanY)/(double(rect.right-rect.left)/double(rect.bottom-rect.top))-1)<.15){
     const std::optional<at::Vec> points[]={controls.ramp.a,controls.ramp.b};
     for(unsigned i=0;i<2;++i)if(points[i]){
@@ -880,9 +975,19 @@ static DWORD WINAPI run(void*){
   }else if(enabled&&!world)wcscpy_s(message,240,L"World not ready");
   static constexpr COLORREF Colors[]={RGB(100,255,100),RGB(255,154,92),RGB(90,220,255),RGB(195,155,255),RGB(255,218,85),RGB(255,110,110)};
   frame.palette=flying.active&&flying.panel;frame.pointer=flying.pointer;frame.cursor=flying.active&&!looking;
-  frame.brushColor=building?(grassTool?RGB(80,230,130):RGB(250,203,104)):Colors[int(controls.mode)];
-  frame.page=building?(grassTool?2:1):0;frame.catalog=catalog;
-  frame.selected=building?(grassTool?(grassRestore?4:3):(pickAction==1?5:pickAction==2?8:pickAction==3?11:pickAction==4?17:4)):3+int(controls.mode);
+  frame.brushColor=materialMode?RGB(56,206,230):building?(grassTool?RGB(80,230,130):RGB(250,203,104)):Colors[int(controls.mode)];
+  frame.page=materialMode?3:building?(grassTool?2:1):0;frame.catalog=catalog;
+  frame.selected=building?(grassTool?(grassRestore?4:3):(pickAction==1?5:pickAction==2?8:pickAction==3?11:pickAction==4?17:pickAction==5?18:4)):3+int(controls.mode);
+  if(materialMode){
+   frame.selected=materialPick?11:-1;auto ids=materialIds();
+   for(int i=0;i<6;i++){
+    const size_t index=size_t(materialPage)*6+size_t(i);
+    if(index<ids.size()){
+     const int id=ids[index];frame.surfaceLabels[i]=std::to_wstring(id)+L" "+material_live::name(materialCatalog,id);
+     if(!materialPick&&id==materialSelected)frame.selected=i+3;
+    }else frame.surfaceLabels[i]=L"—";
+   }
+  }
   const auto statusNow=construction_bridge::status();
   if(statusNow.preview!=previewWas||statusNow.aimUid!=aimWas||statusNow.previewReason!=previewReasonWas){previewWas=statusNow.preview;aimWas=statusNow.aimUid;previewReasonWas=statusNow.previewReason;fprintf(f,"CONSTRUCTION visual preview=%d aimUid=%d reason=%d detail=%s\n",previewWas,aimWas,previewReasonWas,construction::preview_reason(previewReasonWas));}
   if(statusNow.previewBuildSerial!=previewBuildWas){previewBuildWas=statusNow.previewBuildSerial;if(previewBuildWas>0)fprintf(f,"PREVIEW build serial=%d cpu_ms=%d (Lua clock; -1 unavailable; not FPS)\n",previewBuildWas,statusNow.previewCpuMs);}
@@ -895,6 +1000,7 @@ static DWORD WINAPI run(void*){
   else if(building&&statusNow.busy)toolName=L"Ожидание…";
   else if(building&&!grassTool&&pickAction==0&&!catalog&&statusNow.preview<0)toolName=L"Наведите на землю для предпросмотра";
   else if(building&&!grassTool&&pickAction==0&&!catalog&&statusNow.preview==1)toolName=L"Предпросмотр готов • ЛКМ";
+  else if(building&&pickAction==5)toolName=statusNow.aimUid>0?L"ЛКМ: добавить / убрать из группы":L"Наведите на объект группы";
   else if(building&&(pickAction==1||pickAction==2||pickAction==4))toolName=statusNow.aimUid>0?L"Цель найдена • ЛКМ":L"Наведите на свой объект";
   else if(profileFault||saveFailed)toolName=L"Профиль не сохранён";
   else if(building&&statusNow.result<0&&!pickAction)toolName=L"Команда отклонена";
@@ -903,12 +1009,15 @@ static DWORD WINAPI run(void*){
   if(overUi||looking){frame.hit=false;frame.anchorVisible[0]=frame.anchorVisible[1]=false;}
   if(frame.page==1)swprintf_s(frame.title,240,L"Строительство  •  %ls  •  %.0f м/с  |  Tab / Esc",toolName,flight::Speeds[flying.speed]);
   else swprintf_s(frame.title,240,L"ARCHITECT  •  %ls  •  %d м  •  %.0f м/с  |  Tab / Esc",toolName,radius,flight::Speeds[flying.speed]);
-  if(!building&&flying.active&&!pendingPick&&!saveFailed&&!profileFault)
+  if(!materialMode&&!building&&flying.active&&!pendingPick&&!saveFailed&&!profileFault)
    swprintf_s(frame.title,240,L"Рельеф  •  %ls  •  %d м / %.2f м  •  %.0f м/с  |  Tab / Esc",toolName,radius,Strengths[strength],flight::Speeds[flying.speed]);
-  if(!building&&flying.active&&!pendingPick&&controls.mode==brush::Mode::Flatten&&!controls.level)
+  if(!materialMode&&!building&&flying.active&&!pendingPick&&controls.mode==brush::Mode::Flatten&&!controls.level)
    swprintf_s(frame.title,240,L"Выровнять: сначала «Взять высоту»");
-  if(!building&&flying.active&&!pendingPick&&controls.mode==brush::Mode::Slope&&!controls.ramp.ready())
+  if(!materialMode&&!building&&flying.active&&!pendingPick&&controls.mode==brush::Mode::Slope&&!controls.ramp.ready())
    swprintf_s(frame.title,240,controls.ramp.a?L"Уклон: «Взять высоту» для точки B":L"Уклон: «Взять высоту» для точки A");
+  if(materialMode&&flying.active){
+   swprintf_s(frame.title,240,L"Покрытия [БЕЗ ЗАПИСИ] • %d м / %d%% • %ls",materialRadius,materialStrength,materialStatus.c_str());
+  }
   if(confirmUntil>=now&&confirmUntil)swprintf_s(frame.title,240,L"Повторите «Отменить всё» — только текущая сессия");
   else if(cancelTerrain&&cancelRetryAt>now)swprintf_s(frame.title,240,L"%ls",message);
   else if(cancelTerrain||cancelBuild)swprintf_s(frame.title,240,L"Отмена текущей сессии…");

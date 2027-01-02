@@ -1,6 +1,6 @@
 # Functions used by install.ps1. Do not execute separately.
 function New-ArchitectBuilderStage {
- param([string]$GameBin,[string]$StageTag,[switch]$UseBundledBuilder)
+ param([string]$GameBin,[string]$StageTag,[switch]$UseBundledBuilder,[switch]$RequireRev7)
  Add-Type -AssemblyName System.IO.Compression
  Add-Type -AssemblyName System.IO.Compression.FileSystem
  $root = Split-Path -Parent $PSScriptRoot
@@ -33,6 +33,7 @@ function New-ArchitectBuilderStage {
      if ($entries.Count -ne 1 -or $entries[0].Length -gt 4194304) { throw 'Unexpected Architect script entry.' }
      $entry = $entries[0];$reader = [IO.StreamReader]::new($entry.Open())
      try {$lua = $reader.ReadToEnd()}finally{$reader.Dispose()}
+     if ($RequireRev7 -and (!$lua.Contains('-- ARCHITECT_ALPHA18_REV7') -or $lua.Contains('-- ARCHITECT_ALPHA19_SCENE_V2'))) {throw 'Expected active Rev7 bridge in the original PAK; nothing changed.'}
      # Allow reinstall: remove only our complete suffix from first marker.
      $cut = $lua.IndexOf($marker,[StringComparison]::Ordinal)
      if ($cut -ge 0) {
@@ -53,7 +54,7 @@ function New-ArchitectBuilderStage {
    try {
      $entry=$verify.GetEntry('Scripts/mods/architect.lua');$reader=[IO.StreamReader]::new($entry.Open())
      try {$s=$reader.ReadToEnd()}finally{$reader.Dispose()}
-     if ([regex]::Matches($s,[regex]::Escape($marker)).Count -ne 1 -or !$s.Contains('function B:grassPoll()') -or !$s.Contains('local function checksum(epoch,serial,rev,total,offset,rows)') -or !$s.Contains('function B:drain()') -or !$s.Contains('function B:cancelEdit(epoch)') -or !$s.Contains('-- ARCHITECT_ALPHA18_REV7') -or !$s.Contains('function B:record(t)') -or !$s.Contains('local function samePreview(a,b)')) {throw 'Stage patch marker validation failed.'}
+     if ([regex]::Matches($s,[regex]::Escape($marker)).Count -ne 1 -or !$s.Contains('function B:grassPoll()') -or !$s.Contains('local function checksum(epoch,serial,rev,total,offset,rows)') -or !$s.Contains('function B:drain()') -or !$s.Contains('function B:cancelEdit(epoch)') -or !$s.Contains('-- ARCHITECT_ALPHA18_REV7') -or !$s.Contains('function B:record(t)') -or !$s.Contains('local function samePreview(a,b)') -or !$s.Contains('-- ARCHITECT_ALPHA19_SCENE_V2') -or !$s.Contains('function B:prepareGroup(move)')) {throw 'Stage patch marker validation failed.'}
      if (!$verify.GetEntry('Scripts/Entities/ArchitectDraw.lua') -or !$verify.GetEntry('Entities/ArchitectDraw.ent')) {throw 'Builder HUD files missing.'}
    }finally{$verify.Dispose()}
    return [pscustomobject]@{Stage=$stage;Destination=$dest;Original=[bool]$original;Mod=$mod;Hash=(Get-FileHash -LiteralPath $stage).Hash}

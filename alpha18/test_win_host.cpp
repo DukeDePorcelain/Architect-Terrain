@@ -66,6 +66,30 @@ int main(){
   poke(nodes+8ull*key,node);poke(node+0xc0,base);poke(node+0xc4,.05f);poke(node+0xc8,(uintptr_t)w);poke<uint16_t>(node+0xd0,65);
   samples[key]=w;
  }
+ // Surface API read-only against synthetic but correctly laid out native table.
+ code(0x486814,"8a0141b80f0000004122c04c8bca88028a01c0e8048842018a41014122c08842028a4101c0e8040fb6d0418851048a41024122c00fb6c8418bc02bc1418849052bc2780c413bc0440f4cc045884103c34533c0ebf6");
+ code(0x486928,"438b148881e2ffff0f0089542438488d542430e8d4feffff0fb644243083e00f428a04184883c428");
+ code(0x5f69b2,"488b8dc80000004983c9ff4869fbb80100004c8bc6498bd64803cfe852f34b00");
+ code(0x5f69f5,"488b85c8000000889c07b1010000");
+ code(0x3553598,"4881c3b80100004881fb00dc00007cb2");
+ CHECK(material_live::anchors(B));
+ auto table=(uintptr_t)zeroed(128*0x1b8);poke(fakeTerrain+0xc8,table);
+ auto mat=table+7*0x1b8;
+ std::memcpy(reinterpret_cast<void*>(mat),"Test surface",13);
+ poke(mat+0x80,(uintptr_t)0x100000);poke<uint8_t>(mat+0x1b1,7);
+ const int testKey=31*64+29;
+ uintptr_t node=0;CHECK(get(nodes+8ull*testKey,node));
+ auto pal=(uintptr_t)zeroed(16);material::Palette testPal{};testPal.fill(material::Undefined);testPal[7]=7;testPal[15]=material::Hole;
+ std::memcpy(reinterpret_cast<void*>(pal),testPal.data(),testPal.size());poke(node+0xd8,pal);
+ Runtime testRt{B};GameIo materialIo{testRt,{},{}};CHECK(testRt.current(materialIo.l));
+ material_live::Catalog materials;CHECK(material_live::catalog(materialIo,materials));CHECK(materials.size()==1&&materials[0].id==7&&materials[0].name=="Test surface");
+ material::Blend blend{};material::Palette gotPal{};material::Decode surfaceStatus{};
+ CHECK(material_live::sample(materialIo,2024.25,1870.5,blend,gotPal,surfaceStatus));
+ CHECK(surfaceStatus==material::Decode::Ok&&blend.primary==7&&blend.layers[0].weight==15&&gotPal==testPal);
+ const auto beforeMaterial=samples[testKey][40*65+14];
+ poke<uint8_t>(pal+15,0);CHECK(!material_live::sample(materialIo,2024.25,1870.5,blend,gotPal,surfaceStatus));
+ poke<uint8_t>(pal+15,material::Hole);CHECK(samples[testKey][40*65+14]==beforeMaterial);
+ printf("PASS fake WHGame: material anchors, table names, packed palette sampling, invalid palette refusal, no writes\n");
  // renderer, frame globals, cvar
  auto renderer=(uintptr_t)zeroed(0x100);poke(B+0x5495108,renderer);poke(renderer,B+0x3dfb0f8);
  poke(B+0x3dfb0f8+165*8,B+0xa62e24);code(0xa62e24,"c3");

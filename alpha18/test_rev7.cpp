@@ -17,7 +17,7 @@ int main(){
  CHECK(catalog_click(100,111).arg==101&&catalog_click(210,111).arg==102&&catalog_click(250,111).arg==103&&catalog_click(350,111).arg==104&&catalog_click(450,111).arg==115&&catalog_click(550,111).arg==116);
  CHECK(catalog_click(50,158).op==CatalogHighlight&&catalog_click(50,349).arg==8);
  CHECK(catalog_click(50,374).op==SearchSelect&&catalog_click(350,374).op==CatalogFavorite&&catalog_click(610,374).op==None);
- CHECK(std::string(reason_text(10))=="line_requires_fence_and_no_move");
+ CHECK(std::string(reason_text(10))=="line_requires_fence_or_straight_path_and_no_group");
  Channel c;c.start(100);c.observe(c.session(),0,0,100);Target t{};t.catalog=t.panel=true;
  CHECK(c.send(CatalogHighlight,2,t,101));auto w=c.wire({},2,102);CHECK(w[CatalogOpen]==1&&w[Op]==CatalogHighlight&&w[Arg]==2);
  c.observe(c.session(),c.sequence(),1,103);CHECK(!c.busy());

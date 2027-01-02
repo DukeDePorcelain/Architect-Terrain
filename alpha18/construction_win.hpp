@@ -25,7 +25,7 @@ static std::atomic<bool> needsTick{false};
 static Find find_fn=nullptr;static Register register_fn=nullptr;
 static uintptr_t console=0,base=0;
 static uint64_t last=0;
-static int ticks=0,previewState=0,aimUid=0,previewReason=0,previewBuildSerial=0,previewCpuMs=-1;
+static int ticks=0,previewState=0,aimUid=0,previewReason=0,previewBuildSerial=0,previewCpuMs=-1,protocol=0;
 static std::array<int,Count> sentValues{};bool sentValid=false;
 static std::array<uintptr_t,Count> objects{};
 static bool anchors_ok(uintptr_t b){
@@ -40,14 +40,14 @@ static bool wanted(){return needsTick.load();}
 static bool begin(uint64_t now,int epoch=0){
  std::lock_guard<std::mutex> l(mutex);
  if(!supported||failed)return false;
- channel.start(now);previewState=aimUid=previewReason=previewBuildSerial=0;previewCpuMs=-1;target={};target.epoch=epoch;needsTick=true;return true;
+ channel.start(now);previewState=aimUid=previewReason=previewBuildSerial=0;previewCpuMs=-1;protocol=0;target={};target.epoch=epoch;needsTick=true;return true;
 }
-static void stop(){std::lock_guard<std::mutex> l(mutex);channel.stop();target={};}
-struct Status{bool supported,ready,busy,fault;int result,session,sequence;Completion completed;int preview,aimUid,previewReason,previewBuildSerial,previewCpuMs;};
-static Status status(){std::lock_guard<std::mutex> l(mutex);return {supported&&!failed,channel.ready(),channel.busy(),channel.fault()||failed,channel.result(),channel.session(),channel.sequence(),channel.completion(),previewState,aimUid,previewReason,previewBuildSerial,previewCpuMs};}
+static void stop(){std::lock_guard<std::mutex> l(mutex);channel.stop();protocol=0;target={};}
+struct Status{bool supported,ready,busy,fault;int result,session,sequence;Completion completed;int preview,aimUid,previewReason,previewBuildSerial,previewCpuMs,protocol;};
+static Status status(){std::lock_guard<std::mutex> l(mutex);return {supported&&!failed,channel.ready(),channel.busy(),channel.fault()||failed,channel.result(),channel.session(),channel.sequence(),channel.completion(),previewState,aimUid,previewReason,previewBuildSerial,previewCpuMs,protocol};}
 static void update(Target t,uint64_t now){std::lock_guard<std::mutex> l(mutex);target=t;channel.pulse(now);}
 static bool command(int op,int arg,Target t,uint64_t now){
- std::lock_guard<std::mutex> l(mutex);return channel.send(op,arg,t,now);
+ std::lock_guard<std::mutex> l(mutex);if(extension_op(op)&&protocol!=SceneProtocol)return false;return channel.send(op,arg,t,now);
 }
 static bool valid_object(uintptr_t v){
  uintptr_t vt=0;return v&&get(v,vt)&&vt==base+0x3a7e638&&writable(v+0x48,sizeof(int));
@@ -80,7 +80,7 @@ static void main_tick(){
    if(!valid_object(v)||find(c,names[i])!=v){failed=true;channel.stop();return;}
    objects[i]=v;
   }
-  registered=true;sentValid=false;store(Active,0);store(Ready,0);store(Ack,0);store(Reason,0);
+  registered=true;sentValid=false;store(Active,0);store(Ready,0);store(Ack,0);store(Reason,0);store(Protocol,0);
  }
  // Verify console membership and live object type before any read/write.
  for(int i=0;i<Count;i++)if(find(c,names[i])!=objects[i]||!valid_object(objects[i])){
@@ -89,7 +89,8 @@ static void main_tick(){
  bool capture=state==13&&freecam::active.load()&&freecam::lease()&&
    now>=freecam::lastApplied.load()&&now-freecam::lastApplied.load()<500;
  if(!capture||!channel.live(now)){sentValid=false;store(Active,0);channel.stop();needsTick=false;return;}
- int ready=0,ack=0,result=0,reason=0,receipt=0;if(!load(Ready,ready)||!load(Ack,ack)||!load(Result,result)||!load(Reason,reason)||!load(Receipt,receipt)||!load(PreviewState,previewState)||!load(AimUid,aimUid)||!load(PreviewReason,previewReason)||!load(PreviewBuildSerial,previewBuildSerial)||!load(PreviewCpuMs,previewCpuMs)){store(Active,0);channel.stop();return;}
+ int ready=0,ack=0,result=0,reason=0,receipt=0;if(!load(Ready,ready)||!load(Ack,ack)||!load(Result,result)||!load(Reason,reason)||!load(Receipt,receipt)||!load(PreviewState,previewState)||!load(AimUid,aimUid)||!load(PreviewReason,previewReason)||!load(PreviewBuildSerial,previewBuildSerial)||!load(PreviewCpuMs,previewCpuMs)||!load(Protocol,protocol)){store(Active,0);channel.stop();return;}
+ if(ready!=channel.session())protocol=0;
  channel.observe(ready,ack,result,now,reason,receipt);
  if(ticks>=16000000)ticks=0;
  auto values=channel.wire(target,++ticks,now);

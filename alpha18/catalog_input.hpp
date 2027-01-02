@@ -33,7 +33,7 @@ inline CatalogInput::Item catalog_click(int x,int y){
  return {};
 }
 inline const char* reason_text(int r){
- switch(r){case 0:return "ok";case 1:return "history_empty_or_changed";case 2:return "no_verified_target";case 3:return "save_refused";case 4:return "owned_target_changed";case 5:return "capacity";case 7:return "bridge_resumed";case 8:return "exception_or_removal_failed";case 9:return "condition_refused";case 10:return "line_requires_fence_and_no_move";case 11:return "preview_not_ready";case 12:return "too_close_to_player";case 13:return "catalog_open";default:return "unknown";}
+ switch(r){case 0:return "ok";case 1:return "history_empty_or_changed";case 2:return "no_verified_target";case 3:return "save_refused";case 4:return "owned_target_changed";case 5:return "capacity";case 7:return "bridge_resumed";case 8:return "exception_or_removal_failed";case 9:return "condition_refused";case 10:return "line_requires_fence_or_straight_path_and_no_group";case 11:return "preview_not_ready";case 12:return "too_close_to_player";case 13:return "catalog_open";case 14:return "path_bounds_unavailable_or_changed";case 15:return "group_selection_or_ground_unavailable";case 16:return "planting_requires_tree_or_bush";default:return "unknown";}
 }
 inline const char* preview_reason(int r){
  switch(r){case 0:return "ready_or_hidden";case 1:return "no_verified_ground";case 2:return "no_valid_poses";case 3:return "ghost_entity_missing";case 4:return "ghost_exception";case 5:return "coalescing_model_change";default:return "unknown";}

@@ -1,0 +1,75 @@
+
+inputs/WHGame(7).dll:     file format pei-x86-64
+
+
+Disassembly of section .text:
+
+0000000180740fa0 <.text+0x73ffa0>:
+   180740fa0:	48 8b c4             	mov    rax,rsp
+   180740fa3:	48 89 58 08          	mov    QWORD PTR [rax+0x8],rbx
+   180740fa7:	48 89 68 10          	mov    QWORD PTR [rax+0x10],rbp
+   180740fab:	48 89 70 18          	mov    QWORD PTR [rax+0x18],rsi
+   180740faf:	48 89 78 20          	mov    QWORD PTR [rax+0x20],rdi
+   180740fb3:	41 56                	push   r14
+   180740fb5:	48 83 ec 40          	sub    rsp,0x40
+   180740fb9:	33 db                	xor    ebx,ebx
+   180740fbb:	49 8b f8             	mov    rdi,r8
+   180740fbe:	44 8a f2             	mov    r14b,dl
+   180740fc1:	48 8b f1             	mov    rsi,rcx
+   180740fc4:	4d 85 c0             	test   r8,r8
+   180740fc7:	0f 85 0b c7 ae 01    	jne    0x18222d6d8
+   180740fcd:	48 8b 96 a8 00 00 00 	mov    rdx,QWORD PTR [rsi+0xa8]
+   180740fd4:	8b eb                	mov    ebp,ebx
+   180740fd6:	48 8b 86 b0 00 00 00 	mov    rax,QWORD PTR [rsi+0xb0]
+   180740fdd:	48 2b c2             	sub    rax,rdx
+   180740fe0:	48 c1 f8 05          	sar    rax,0x5
+   180740fe4:	48 85 c0             	test   rax,rax
+   180740fe7:	74 2e                	je     0x180741017
+   180740fe9:	48 8b cb             	mov    rcx,rbx
+   180740fec:	48 c1 e1 05          	shl    rcx,0x5
+   180740ff0:	48 03 ca             	add    rcx,rdx
+   180740ff3:	e8 ac 00 00 00       	call   0x1807410a4
+   180740ff8:	48 8b 96 a8 00 00 00 	mov    rdx,QWORD PTR [rsi+0xa8]
+   180740fff:	ff c5                	inc    ebp
+   180741001:	48 8b 86 b0 00 00 00 	mov    rax,QWORD PTR [rsi+0xb0]
+   180741008:	48 2b c2             	sub    rax,rdx
+   18074100b:	48 63 cd             	movsxd rcx,ebp
+   18074100e:	48 c1 f8 05          	sar    rax,0x5
+   180741012:	48 3b c8             	cmp    rcx,rax
+   180741015:	72 d5                	jb     0x180740fec
+   180741017:	48 8b 86 e0 00 00 00 	mov    rax,QWORD PTR [rsi+0xe0]
+   18074101e:	48 85 c0             	test   rax,rax
+   180741021:	75 65                	jne    0x180741088
+   180741023:	48 8b 8e e0 00 00 00 	mov    rcx,QWORD PTR [rsi+0xe0]
+   18074102a:	48 85 c9             	test   rcx,rcx
+   18074102d:	75 6e                	jne    0x18074109d
+   18074102f:	48 89 9e e0 00 00 00 	mov    QWORD PTR [rsi+0xe0],rbx
+   180741036:	45 84 f6             	test   r14b,r14b
+   180741039:	74 09                	je     0x180741044
+   18074103b:	48 39 9e 80 00 00 00 	cmp    QWORD PTR [rsi+0x80],rbx
+   180741042:	75 1b                	jne    0x18074105f
+   180741044:	48 8b 5c 24 50       	mov    rbx,QWORD PTR [rsp+0x50]
+   180741049:	48 8b 6c 24 58       	mov    rbp,QWORD PTR [rsp+0x58]
+   18074104e:	48 8b 74 24 60       	mov    rsi,QWORD PTR [rsp+0x60]
+   180741053:	48 8b 7c 24 68       	mov    rdi,QWORD PTR [rsp+0x68]
+   180741058:	48 83 c4 40          	add    rsp,0x40
+   18074105c:	41 5e                	pop    r14
+   18074105e:	c3                   	ret
+   18074105f:	bd 04 00 00 00       	mov    ebp,0x4
+   180741064:	48 8b 8e 80 00 00 00 	mov    rcx,QWORD PTR [rsi+0x80]
+   18074106b:	4c 8b c7             	mov    r8,rdi
+   18074106e:	48 03 cb             	add    rcx,rbx
+   180741071:	41 8a d6             	mov    dl,r14b
+   180741074:	e8 27 ff ff ff       	call   0x180740fa0
+   180741079:	48 81 c3 88 01 00 00 	add    rbx,0x188
+   180741080:	48 83 ed 01          	sub    rbp,0x1
+   180741084:	75 de                	jne    0x180741064
+   180741086:	eb bc                	jmp    0x180741044
+   180741088:	48 8d 88 30 08 00 00 	lea    rcx,[rax+0x830]
+   18074108f:	48 39 19             	cmp    QWORD PTR [rcx],rbx
+   180741092:	74 8f                	je     0x180741023
+   180741094:	33 d2                	xor    edx,edx
+   180741096:	e8 91 7a c8 ff       	call   0x1803c8b2c
+   18074109b:	eb 86                	jmp    0x180741023
+   18074109d:	e8 12 c5 b5 00       	call   0x18129d5b4
+   1807410a2:	eb 8b                	jmp    0x18074102f

@@ -1,0 +1,30 @@
+
+inputs/WHGame(7).dll:     file format pei-x86-64
+
+
+Disassembly of section .text:
+
+00000001805f69b2 <.text+0x5f59b2>:
+   1805f69b2:	48 8b 8d c8 00 00 00 	mov    rcx,QWORD PTR [rbp+0xc8]
+   1805f69b9:	49 83 c9 ff          	or     r9,0xffffffffffffffff
+   1805f69bd:	48 69 fb b8 01 00 00 	imul   rdi,rbx,0x1b8
+   1805f69c4:	4c 8b c6             	mov    r8,rsi
+   1805f69c7:	49 8b d6             	mov    rdx,r14
+   1805f69ca:	48 03 cf             	add    rcx,rdi
+   1805f69cd:	e8 52 f3 4b 00       	call   0x180ab5d24
+   1805f69d2:	4c 8b 85 c8 00 00 00 	mov    r8,QWORD PTR [rbp+0xc8]
+   1805f69d9:	8a 44 24 70          	mov    al,BYTE PTR [rsp+0x70]
+   1805f69dd:	f3 42 0f 11 b4 07 88 	movss  DWORD PTR [rdi+r8*1+0x88],xmm6
+   1805f69e4:	00 00 00 
+   1805f69e7:	48 8b 8d c8 00 00 00 	mov    rcx,QWORD PTR [rbp+0xc8]
+   1805f69ee:	88 84 0f b0 01 00 00 	mov    BYTE PTR [rdi+rcx*1+0x1b0],al
+   1805f69f5:	48 8b 85 c8 00 00 00 	mov    rax,QWORD PTR [rbp+0xc8]
+   1805f69fc:	88 9c 07 b1 01 00 00 	mov    BYTE PTR [rdi+rax*1+0x1b1],bl
+   1805f6a03:	48 8b 85 c8 00 00 00 	mov    rax,QWORD PTR [rbp+0xc8]
+   1805f6a0a:	48 8b 8c 07 90 00 00 	mov    rcx,QWORD PTR [rdi+rax*1+0x90]
+   1805f6a11:	00 
+   1805f6a12:	48 3b 8c 07 98 00 00 	cmp    rcx,QWORD PTR [rdi+rax*1+0x98]
+   1805f6a19:	00 
+   1805f6a1a:	74 08                	je     0x1805f6a24
+   1805f6a1c:	48 89 8c 07 98 00 00 	mov    QWORD PTR [rdi+rax*1+0x98],rcx
+   1805f6a23:	00 

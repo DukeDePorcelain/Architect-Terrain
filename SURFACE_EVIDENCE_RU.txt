@@ -1,0 +1,92 @@
+ALPHA19.1: ПОДТВЕРЖДЕННЫЕ ДАННЫЕ / НЕПОДТВЕРЖДЕННЫЕ ГИПОТЕЗЫ
+================================================================
+ИСТОЧНИКИ
+WHGame(7).dll: 89 176 064 bytes, SHA256
+b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2
+ImageBase 0x180000000. Все адреса ниже — RVA.
+Rev7 source: 0fdfd6cec376793f24ab104a1275b58b799fcea805ec0ada0ea3b48c6537eb15
+Rev7 log: 4a19cfff22f3f927a412edde849cc3aba66861e36e2e8b1c8029c4f94962cadd
+2586 строк. 293/293 CONSTRUCTION ack result=1; 36/36 RESTORE_SCAN mismatch=0.
+114 успешных EXECUTOR: 20 RESTORE, 9 RAISE, 67 FLATTEN, остальные
+операции/восстановления. PUBLISH/parse max 609 ms — не FPS.
+Игра: пользователь подтвердил десять проверок Rev7, включая плавность,
+сохранение и глобальную историю. Модификация данной сборкой еще не проверена.
+
+ФОРМАТ
+0x486814: leaf decoder; младшие 20 бит.
+slots[0]=(word>>0)&15, slots[1]=(word>>4)&15, slots[2]=(word>>8)&15.
+weights[1]=(word>>12)&15, weights[2]=(word>>16)&15,
+weights[0]=clamp(15-weights[1]-weights[2],0,15).
+Высота — верхние 12 бит, не изменяются в material::mix.
+Нативный декодер выполнен офлайн на x86-64 с MS ABI, 1 048 576/1 048 576
+полных совпадений; проверена неизменность буфера за six-byte outputs.
+Оригинальный query 0x48686c выполнен офлайн с синтетическим terrain/grid:
+8192 клетки двух соседних секторов, разные локальные палитры, совпадение
+с новой реализацией; выход за мир (native clamp), отсутствующий узел и
+слот дыры также проверены. Сами DLL-функции в ASI не вызываются.
+
+ЛОКАЛЬНАЯ ПАЛИТРА
+0x48686c: terrain+0xe0 extent, +0x60 shift; terrain+0x10 grid;
+node+0xc8 sample pointer, +0xd0 size, +0xd2 lod, +0xd8 palette.
+Grid=64, leaf LOD0 size65: index=(x&63)*65+(y&63).
+0xf6c7dc: возврат всех трёх ненулевых слоев (global ID + weight),
+0xf6c8f7: slot 15 в первом индексе означает дыру.
+0x486709 -> 0x486814 -> 0x48674a: расшифровка и заполнение локальных
+идентификaторов из serialized order.
+0x3553660: поиск/выделение свободного слота 0..13, 14 специальный
+Undefined, 15 для Hole. Если все заняты, скан usage для свободного
+слота, затем отказ/резервный результат. Не вызывается модом; новая
+палитра во время стриминга может быть иной. В проверяемом ядре
+палитра должна совпасть целиком; не переносить raw low bits между секторами.
+Нативный 0x3550758 (единственный прямой caller 0x3553660) обходит
+квадрат области и вызывает выделение локальных слотов. Найден как
+виртуальный метод; безопасная фаза полной правки материала не установлена.
+
+ГЛОБАЛЬНЫЙ КАТАЛОГ
+0x5f6958 / 0x5f69b2: terrain+0xc8, stride 0x1b8; строка имени
+лежит непосредственно в первых 128 байтах записи; +0x80 указатель
+material object, +0x1b1 id. 0x3553530, 0x3553598 обход 128 записей.
+В API отдаём только непустые, завершающиеся NUL имена, правильный ID,
+ненулевой material object (не разыменовываем) и стабильные поля при
+двойном чтении. Reserved 127/128 исключены. Каталог — 0..126,
+фактическое число зависит от загруженного мира.
+
+ПОЧЕМУ ЗАПИСЬ В ЖИВУЮ ИГРУ ПОКА ЗАКРЫТА
+0x35411d0 -> 0x3554cdc -> 0x740fa0 (проверенный Rev7 geometry rebuild).
+0x740fa0 и 0x7410a4 проходят node+0xa8, +0xb0 vector of 32-byte
+surface records, освобождают связанные ресурсы, сбрасывают +0xe0.
+Этого недостаточно для доказательства корректного обновления базовой
+цветной текстуры, physics surface lookup caches и состава травы.
+0x349bc70 CTerrain::LockSectorTexture в имеющейся сборке только проверяет
+границы и возвращается (сама запись/загрузка текстур НЕ найдена).
+e_TerrainAutoGenerateBaseTexture: 0x15c16d2..0x15c16fc, CVar +0x210,
+строка описания про автогенерацию существует; 0xc74e08 записывает поле
+из загрузки настроек. Сама CVar не является доказательством выполнения
+runtime texture regeneration. Не включали её и не подменяли другие CVar.
+Базовые текстуры стримятся из terrain/textures/sector_*_diff.dds,
+что ясно из строк DLL. Не доказано, что geometry invalidation
+пересобирает этот тип текстур. Дальнейшая цель: от штатного texture
+streaming/renderer upload найти локальную публикацию и обновление
+физики/растительности. Для расширения палитры — безопасная штатная
+резервация до начала записи и подтверждение обновления родительских LOD.
+Пока нет допуска на material live writes, никакой новый нативный вызов
+в ASI не производится. Нет нового диагностического ASI.
+
+РЕАЛИЗАЦИЯ
+alpha18/surface_material.hpp: decoder, palette resolve, encode, план
+smoothstep brush, quantize largest remainder, 3 layer limit, seam guard,
+offline exact transactions and history.
+alpha18/surface_profile.hpp: AT19MAT1 codec, per-sector palette and
+full original material hash, CRC-like FNV checksum (not cryptographic),
+separate profile name/build, replay/reset preserving current height.
+Не регистрируется в live scheduler; не меняет Alpha16 height profile.
+alpha18/surface_material_win.hpp: five anchor checks, checked read
+via GameIo and double-read palette/catalog; no engine calls, no writes.
+editor_win.cpp: menu, local/global catalog, pipette, independent radius
+and strength, preview plan, existing history buttons only for Rev7 edits.
+Existing code paths for native height transaction, vegetation, building,
+Lua wire, global history, settings and persistent height unchanged.
+Offline portable test 14 existing + test_material + test_surface_reader,
+real original decoder/query on synthetic input, 2 Lua suites,
+exact DLL anchor checks, ASan/UBSan for new material core, static contract.
+MSVC/PowerShell and game tests pending (Linux host has no MSVC or game).

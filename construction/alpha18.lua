@@ -3,6 +3,7 @@
 -- No new native physics calls; original terrain profile and legacy buildings unchanged.
 -- ARCHITECT_ALPHA18_BRIDGE_V1
 -- ARCHITECT_ALPHA18_REV7
+-- ARCHITECT_ALPHA19_SCENE_V2
 do
 local A=assert(Architect,"Architect backend absent")
 local B={rows={},undo={},redo={},session=0,lastTick=-1,quiet=0,seen=0,active=false,
@@ -39,6 +40,30 @@ local function modelok(i)
  if c[6]=="building12" then return c[4]=="Estate Houses" or c[4]=="Estate Utility" end
  if c[4]=="Houses" or c[4]=="Complete Houses TEST" or c[4]=="Complete Workshops TEST" or c[4]=="Legacy" then return false end
  return c[6]~=nil or c[4]=="Fences" or c[4]=="Wells" or c[4]=="Furniture" or c[4]=="Interior" or c[4]=="Yard" or c[4]=="Farm" or c[4]=="Garden" or c[4]=="Paths" or c[4]=="Trees"
+end
+-- Only paths and vegetation already in the existing model allowlist.
+local function straightpath(c)
+ return c and not c[5] and not c[6] and c[4]=="Paths" and c[1]:match("^soil_path_[a-g]$")~=nil
+end
+local function vegetation(c)
+ return c and not c[5] and not c[6] and (c[4]=="Trees" or c[4]=="Garden") and
+  (c[2]:find("objects/natural/vegetation/trees/",1,true)==1 or c[2]:find("objects/natural/vegetation/bushes/",1,true)==1)
+end
+local function bush(c) return vegetation(c) and c[2]:find("/bushes/",1,true)~=nil end
+local function stone(c)
+ return c and not c[5] and not c[6] and c[2]:find("objects/manmade/common_decorations/ground_deco/stones/",1,true)==1
+end
+-- Same GetLocalBBox API previously used by smart fences. Only accept a narrow,
+-- elongated, bounded straight segment. A square/invalid/huge mesh is not a road.
+local function pathbox(e)
+ if not e or not e.GetLocalBBox then return nil end
+ local ok,lo,hi=pcall(e.GetLocalBBox,e)
+ if not ok or type(lo)~="table" or type(hi)~="table" then return nil end
+ for _,k in ipairs({"x","y","z"}) do if not finite(lo[k]) or not finite(hi[k]) or hi[k]<lo[k] or (k~="z" and hi[k]==lo[k]) then return nil end end
+ local x,y=hi.x-lo.x,hi.y-lo.y
+ if math.min(x,y)<.66 or math.max(x,y)>30 or math.max(x,y)<1.25*math.min(x,y) or hi.z-lo.z>2 then return nil end
+ if math.abs(lo.x+hi.x)>30 or math.abs(lo.y+hi.y)>30 or math.abs(lo.z)>.30 then return nil end
+ return {length=math.max(x,y),axis=y>x and math.pi/2 or 0,cx=(lo.x+hi.x)/2,cy=(lo.y+hi.y)/2,hx=x/2,hy=y/2,cz=lo.z}
 end
 local function signature(i)
  local c=A.catalog[i]; if not c then return 0 end
@@ -174,6 +199,11 @@ function B:spawn(r,staged)
  -- The existing Estate backend only succeeds when all physical box entities
  -- were created. Do not silently accept a visual-only shell.
  if A.catalog[r.i][6]=="building12" and #(r.hidden or {})==0 then self:remove(r);log("No Estate colliders; refused");return false end
+ -- The committed entity provides the actual local bounds; masks are derived
+ -- from saved transforms + remeasured bounds on every restore, never ghost IDs.
+ if straightpath(A.catalog[r.i]) and r.id then
+  r.pathBox=pathbox(System.GetEntity(r.id));if not r.pathBox then log("Path bounds unavailable; automatic path mask skipped uid="..r.uid) end
+ end
  log("SPAWN uid="..r.uid.." item="..r.i.." entities="..#entities(r).." proxy="..#(r.hidden or {}))
  return true
 end
@@ -319,6 +349,11 @@ local function footprint(r)
   ox=p[2]*math.cos(r.a)-p[3]*math.sin(r.a)+x*math.cos(yaw)-y*math.sin(yaw)
   oy=p[2]*math.sin(r.a)+p[3]*math.cos(r.a)+x*math.sin(yaw)+y*math.cos(yaw)
   oz=p[4]+z
+ elseif straightpath(c) and r.pathBox then
+  local b=r.pathBox;ox=b.cx*math.cos(r.a)-b.cy*math.sin(r.a);oy=b.cx*math.sin(r.a)+b.cy*math.cos(r.a)
+  -- Conservative rectangular footprint, inset to leave neighbouring grass.
+  hx,hy=b.hx-(b.axis==0 and 0 or .08),b.hy-(b.axis==0 and .08 or 0);oz=0
+  if hx<.25 or hy<.25 then return nil end
  elseif c[6]=="home" or c[6]=="empty" then
   -- Existing cabin kit wall extents, same local transform as collision code.
   local lx,ly,hx0,hy0=math.huge,math.huge,-math.huge,-math.huge
@@ -430,7 +465,7 @@ function B:load()
 end
 -- One transaction = exact removed records + exact new record descriptors.
 -- Spawn before touching storage or removing prior entities; undo uses inverse.
-function B:transaction(before,after)
+function B:transaction(before,after,expectedPath)
  if not self.loaded or self.locked or next(self.retiring) or A:level()~=self.map then return false end
  local remove,keep,ids={},{},{}
  for _,r in ipairs(self.rows) do ids[r.uid]=r end
@@ -450,6 +485,12 @@ function B:transaction(before,after)
   for _,v in ipairs(staged) do if v.uid==r.uid then for _,w in ipairs(staged) do self:remove(w) end;return false end end
   if not self:spawn(r,staged) then for _,v in ipairs(staged) do self:remove(v) end;return false end
   staged[#staged+1]=r
+  local expected=expectedPath and (expectedPath.length and expectedPath or expectedPath[r.uid])
+  if expected then
+   local b=r.pathBox;local ok=b~=nil
+   for _,k in ipairs({"length","axis","cx","cy","hx","hy","cz"}) do if not b or math.abs(b[k]-expected[k])>.03 then ok=false end end
+   if not ok then for _,v in ipairs(staged) do self:remove(v) end;log("Path actual bounds differ from preview");return false end
+  end
  end
  for _,r in ipairs(staged) do keep[#keep+1]=r end
  if not self:save(keep) then for _,r in ipairs(staged) do self:remove(r) end;return false end
@@ -457,8 +498,8 @@ function B:transaction(before,after)
  for _,r in pairs(remove) do self:remove(r) end
  return not self.locked
 end
-function B:commit(before,after)
- if not self:transaction(before,after) then return false end
+function B:commit(before,after,expectedPath)
+ if not self:transaction(before,after,expectedPath) then return false end
  self:record({before=before,after=after});return true
 end
 function B:history(redo,expected)
@@ -501,11 +542,11 @@ function B:cancelEdit(epoch)
   end
  end
  if not self:grassSave(copylist(self.sessionGrass)) then log("SESSION partial rollback: grass save refused; retry");return false end
- self.undo={};self.redo={};self.moving=nil;self.anchor=nil;self.ghostKey=nil
+ self.undo={};self.redo={};self:resetPlacement();self.ghostKey=nil
  log("SESSION rollback epoch="..epoch);return true
 end
 -- Only the existing modelok set is exposed; a catalog is not a new physics whitelist.
-local categories={"All","Houses","Barrels","Chests","Furniture","Interior","Fences","Wells","Farm","Yard","Garden","Paths","Trees","Other","Favorites","Recent"}
+local categories={"All","Houses","Barrels","Chests","Furniture","Interior","Fences","Wells","Farm","Yard","Garden","Paths","Trees","Other","Favorites","Recent","Bushes","Stone decor","Straight paths"}
 local function category(i)
  local c=A.catalog[i];local n=(c[1].." "..c[2]):lower()
  if c[6]=="building12" or c[6]=="home" or c[6]=="empty" or c[4]=="Estate Houses" or c[4]=="Estate Utility" then return 2 end
@@ -541,10 +582,15 @@ end
 local function contains(list,i) for _,v in ipairs(list) do if v==i then return true end end return false end
 function B:catalogLoad()
  if self.catalogMap==self.map then return end
- self.catalogMap=self.map;self.catTag=self.tag.."_catalog_v1";self.catDirty=false;self.catTick=nil
+ self.catalogMap=self.map;self.catTag=self.tag.."_catalog_v2";self.catDirty=false;self.catTick=nil
  self.favorites={};self.recent={};self.positions={};self.cat=1;self.query="";self.cursor=1;self.lastIndex=nil
  local ok,raw=getstore(self.catTag);self.catDisk=raw;self.catWritable=ok
- if not ok or raw=="AT18SC1" then return end
+ if not ok then return end
+ if raw=="AT18SC1" then
+  local legacyOk,legacy=getstore(self.tag.."_catalog_v1")
+  if not legacyOk or legacy=="AT18SC1" then return end
+  raw=legacy -- copy on next real preference save, leave old key unchanged
+ end
  if #raw>8192 then self.catWritable=false;return end
  local c,selected,fav,rec,positions=raw:match("^AT18CAT1;(%d+);([^;]*);([^;]*);([^;]*);([^;]*)$")
  c=tonumber(c)
@@ -585,7 +631,7 @@ function B:search(preferred)
  local candidates=self.cat==15 and self.favorites or self.cat==16 and self.recent or self.catalog
  local query=self.query:lower()
  for _,i in ipairs(candidates) do local info=self.catalogInfo[i]
-  if info and (self.cat==1 or self.cat>=15 or self.cat==info.cat) and
+  if info and (self.cat==1 or self.cat==15 or self.cat==16 or self.cat==info.cat or (self.cat==17 and info.bush) or (self.cat==18 and info.stone) or (self.cat==19 and info.path)) and
     info.search:find(query,1,true) then self.matches[#self.matches+1]=i end
  end
  self.cursor=math.max(1,math.min(self.cursor,#self.matches))
@@ -607,10 +653,15 @@ function B:recentChoice(i)
  table.insert(self.recent,1,i);if #self.recent>20 then table.remove(self.recent) end
  self:remember()
 end
+function B:resetPlacement()
+ self.group=nil;self.groupSelection={};self.scatter=0;self.scatterRadius=self.scatterRadius or 4
+ self.shown=nil;self.browseShown=nil;self.previewKey=nil
+ self.anchor=nil;self.moving=nil;self.line=false
+end
 function B:select(i)
  if not modelok(i) then return false end
  if self.lastIndex~=i then self.catDirty=true end
- self.shown=nil;self.previewKey=nil;self.lastIndex=i;self.index=i;self.yaw=0;self.offset=0;self.anchor=nil;self.moving=nil;self.line=false
+ self:resetPlacement();self.lastIndex=i;self.index=i;self.yaw=0;self.offset=0
  log("SELECT "..i.." "..A.catalog[i][1]);return true
 end
 function B:step(d)
@@ -619,7 +670,9 @@ end
 function B:stop()
  if self.active then self:catalogSave() end
  self.catalogOpen=false;self.browseShown=nil;self.previewBuildTick=nil;self.failedGhost=nil;self.previewReason=0
- self.waitRemoval=nil;self.cancelJob=nil;self.pendingAck=nil;self.shown=nil;self.aimUid=0;self.previewState=0
+ self.waitRemoval=nil;self.cancelJob=nil;self.pendingAck=nil;self.shown=nil;self.aimUid=0;self.previewState=0;self.group=nil;self.groupSelection={};self.scatter=0;self.pathGeometry={}
+ -- Old ASI has no protocol CVar; this is just feature negotiation.
+ if cv("protocol")~=nil then set("protocol",0) end
  local wasActive=self.active
  if self.active then
   self.savedYaw=self.yaw;self.savedOffset=self.offset;self.savedLine=self.line
@@ -635,7 +688,7 @@ function B:start(epoch)
  if not self.loaded or self.locked or not player or not mercenaries or mercenaries.ActivePlacement or mercenaries.WallBuildActive or (mercenaries.BL and mercenaries.BL.placing) then return false end
  self.catalog=catalog();if #self.catalog==0 then return false end
  self.catalogInfo={}
- for _,i in ipairs(self.catalog) do local c=A.catalog[i];self.catalogInfo[i]={cat=category(i),search=(c[1].." "..c[4].." "..c[2]):lower()} end
+ for _,i in ipairs(self.catalog) do local c=A.catalog[i];self.catalogInfo[i]={cat=category(i),search=(c[1].." "..c[4].." "..c[2]):lower(),bush=bush(c),stone=stone(c),path=straightpath(c)} end
  local resume=epoch and epoch>0 and epoch==self.editEpoch
  self:catalogLoad();self:search(self.query=="" and self.positions[self.cat] or nil)
  local preferred
@@ -650,6 +703,7 @@ function B:start(epoch)
  A.spec=self.spec;mercenaries.ActivePlacement=self.spec
  A:ensureHUD()
  if not A.hudId then self:stop();log("HUD missing; construction refused");return false end
+ if cv("protocol")~=nil then set("protocol",19) end
  log("Editor ready, catalog="..#self.catalog);return true
 end
 local function ray(p,d,n,flags,ghost)
@@ -735,26 +789,111 @@ function B:aim(w)
  return best
 end
 local function norm(a) return (a+math.pi)%(2*math.pi)-math.pi end
+local GROUP_MAX=8
+local GROUP_SPAN=32
+local GROUP_COST=480
+local function inworld(x,y) return finite(x) and finite(y) and x>=0 and x<4096 and y>=0 and y<4096 end
+function B:groupToggle(w)
+ if w.action~=5 or w.panel==1 or w.grass==1 or not self.loaded or self.locked or next(self.retiring) then return false end
+ local r=self:aim(w)
+ if not r or w.arg~=r.uid then log("Target changed: group selection");return false end
+ self.groupSelection=self.groupSelection or {}
+ for j,q in ipairs(self.groupSelection) do if q.uid==r.uid then table.remove(self.groupSelection,j);log("Group selected="..#self.groupSelection);return true end end
+ if #self.groupSelection>=GROUP_MAX then log("Group limit 8");return false end
+ self.group=nil;self.moving=nil;self.line=false;self.anchor=nil;self.scatter=0;self.shown=nil;self.previewKey=nil
+ self.groupSelection[#self.groupSelection+1]=clone(r);log("Group selected="..#self.groupSelection);return true
+end
+function B:prepareGroup(move)
+ if not self.loaded or self.locked or next(self.retiring) or #((self.groupSelection) or {})<1 then log("Select group objects first");return false end
+ local items={};local pivot=self.groupSelection[1];local base=ground(pos(pivot.x,pivot.y,pivot.z))
+ if not base then log("Group ground unavailable");return false end
+ local parts,estimated=0,0
+ for _,r in ipairs(self.groupSelection) do
+  local live
+  for _,q in ipairs(self.rows) do if q.uid==r.uid then live=q;break end end
+  if not eq(live,r) or not self:live(live) then log("Target changed: group source");return false end
+  local z=ground(pos(r.x,r.y,r.z))
+  if not z or math.abs(r.z-pivot.z)>16 or (r.x-pivot.x)^2+(r.y-pivot.y)^2>GROUP_SPAN^2 then log("Group limit: span or ground");return false end
+  parts=parts+#((A.buildingParts or {})[r.i] or {1})
+  estimated=estimated+cost(r)
+  if parts>128 or estimated>GROUP_COST then log("Group preview / entity budget limit");return false end
+  local path=straightpath(A.catalog[r.i]);local bbox=path and live.pathBox or nil
+  if path and not bbox then log("Path bounds unavailable; group refused");return false end
+  items[#items+1]={record=clone(r),dx=r.x-pivot.x,dy=r.y-pivot.y,dz=r.z-pivot.z,groundDelta=z-base,pathBox=bbox}
+
+ end
+ self:resetPlacement()
+ self.group={items=items,move=move,zOffset=pivot.z-base};self.yaw=0;self.offset=0
+ log((move and "Group move" or "Group copy").." ready count="..#items);return true
+end
+local function pathGroundOk(geo,x,y,z,a)
+ local bx,by=x+geo.cx*math.cos(a)-geo.cy*math.sin(a),y+geo.cx*math.sin(a)+geo.cy*math.cos(a)
+ local angle=a+geo.axis
+ for _,sign in ipairs({-1,1}) do for _,side in ipairs({-1,1}) do
+  local along=sign*geo.length*.48;local cross=side*math.min(geo.hx,geo.hy)*.9
+  local gx,gy=bx+along*math.cos(angle)-cross*math.sin(angle),by+along*math.sin(angle)+cross*math.cos(angle)
+  if not inworld(gx,gy) then return false end
+  local gz=ground(pos(gx,gy,z));if not gz or math.abs(gz-z)>.30 then return false end
+ end end
+ return true
+end
+local function groupPoses(self,p)
+ local g=self.group;local out={};local ca,sa=math.cos(self.yaw),math.sin(self.yaw)
+ for _,v in ipairs(g.items) do
+  local x,y=p.x+v.dx*ca-v.dy*sa,p.y+v.dx*sa+v.dy*ca
+  local z=p.z+g.zOffset+v.dz+self.offset
+  if not inworld(x,y) then return {} end
+  -- Exact rigid relative XYZ, not individual re-snapping. Reject dissimilar
+  -- destination ground rather than burying/floating parts or breaking floors.
+  local groundZ=ground(pos(x,y,p.z+v.groundDelta))
+  if not groundZ or math.abs(groundZ-(p.z+v.groundDelta))>.75 then return {} end
+  local a=norm(v.record.a+self.yaw)
+  if v.pathBox and (math.abs(z-groundZ)>.30 or not pathGroundOk(v.pathBox,x,y,groundZ,a)) then return {} end
+  out[#out+1]={i=v.record.i,x=x,y=y,z=z,a=a}
+ end
+ return out
+end
+local function scatterPoses(self,p,c)
+ local out={};local n=self.scatter;local radius=self.scatterRadius or 4
+ if not vegetation(c) or (n~=3 and n~=5 and n~=7) then return {} end
+ for j=1,n do
+  local a=self.yaw+(j-2)*2*math.pi/(n-1)
+  local r=j==1 and 0 or radius
+  local x,y=p.x+r*math.cos(a),p.y+r*math.sin(a)
+  if not inworld(x,y) then return {} end
+  local z=ground(pos(x,y,p.z));if not z or math.abs(z-p.z)>3 then return {} end
+  out[#out+1]={i=self.index,x=x,y=y,z=z+(c[3] or 0)+self.offset,a=norm(a+j*1.61803398875)}
+ end
+ return out
+end
 function B:poses(p)
  local c=A.catalog[self.index];if not c or not p then return {} end
+ if self.group then return groupPoses(self,p) end
+ if (self.scatter or 0)>0 then return scatterPoses(self,p,c) end
  if self.line and self.anchor then
   -- Use the measured ghost bbox axis/length from the old builder. Each segment
   -- is individually snapped to terrain; fail the entire line on an unknown height.
   local dx,dy=p.x-self.anchor.x,p.y-self.anchor.y
   local len=math.sqrt(dx*dx+dy*dy)
   A.index=self.index;A.lineGap=0
-  local geo=A:lineGeometry(mercenaries,c)
+  local path=straightpath(c)
+  local geo=path and (self.pathGeometry or {})[self.index] or (not path and A:lineGeometry(mercenaries,c) or nil)
+  if path and not geo then return {} end
   local step=geo and geo.length or 2
   if c[6]=="short" then step=1 elseif c[6]=="wall" then step=2 end
   if not finite(step) or step<.15 or len<step*.85 or len>step*24 then return {} end
   local n=math.min(24,math.floor(len/step+.00001));if n<1 then return {} end
-  local a=norm(math.atan2(dy,dx)-(geo and geo.axis or 0)+self.yaw)
+  local a=norm(math.atan2(dy,dx)-(geo and geo.axis or 0)+(path and 0 or self.yaw))
   local out={}
   for j=1,n do
    local t=(j-.5)*step/len
    local x,y=self.anchor.x+dx*t,self.anchor.y+dy*t
    if geo and geo.length then x=x-geo.cx*math.cos(a)+geo.cy*math.sin(a);y=y-geo.cx*math.sin(a)-geo.cy*math.cos(a) end
    local z=ground(pos(x,y,self.anchor.z+(p.z-self.anchor.z)*t));if not z then return {} end
+   if path then
+    if not inworld(x,y) or math.abs(self.offset)>.3 then return {} end
+    if not pathGroundOk(geo,x,y,z,a) then return {} end
+   end
    out[#out+1]={i=self.index,x=x,y=y,z=z+(c[3] or 0)+self.offset,a=a}
   end
   return out
@@ -791,7 +930,8 @@ function B:preview(p,panel,browse,tick)
  local poses=not panel and p and c and (browse and {{i=index,x=p.x,y=p.y,z=p.z+(c[3] or 0),a=0}} or self:poses(p)) or {}
  if #poses==0 then self:hidePreview();return false,panel and 0 or (p and 2 or 1) end
  local parts,transforms=previewParts(poses)
- local key=tostring(index)..":"..#parts
+ local ids={};for _,r in ipairs(poses) do ids[#ids+1]=r.i end
+ local key=table.concat(ids,",")..":"..#parts
  if tick and self.failedGhost==key and self.failedTick and tick>=self.failedTick and tick-self.failedTick<20 then
   self:hidePreview();return false,self.failedReason or 3
  end
@@ -823,6 +963,11 @@ function B:preview(p,panel,browse,tick)
   if not(g and g.ent) or System.GetEntity(g.ent.id)~=g.ent then self.ghostKey=nil;self.failedGhost=key;self.failedTick=tick;self.failedReason=3;self:hidePreview();return false,3 end
   g.ent:DrawSlot(0,1);g.ent:SetPos(t.p);g.ent:SetAngles(t.a)
  end
+ -- Measure only the current, single model ghost (never a stale/other ghost).
+ if not browse and #poses==1 and not (self.line and self.anchor) and straightpath(c) and not self.group and (self.scatter or 0)==0 then
+  self.pathGeometry=self.pathGeometry or {};local g=m.GhostParts[1]
+  self.pathGeometry[index]=pathbox(g and g.ent)
+ end
  self.failedGhost=nil
  if browse then self.shown=nil;self.browseShown=poses;m.PlaceValid=false;m.PlacePos=nil
  else self.shown=poses;self.browseShown=nil end
@@ -838,20 +983,28 @@ end
 local function round(v,n) return tonumber(string.format(n,v)) end
 function B:place(p)
  if not p then log("No verified ground target");return false end
- if self.line and not self.anchor then self.anchor=p;self.previewKey=nil;self.shown=nil;log("Fence start set");return true end
- local rows=self:poses(p);if #rows==0 or #self.rows+#rows-(self.moving and 1 or 0)>MAX then return false end
+ if self.line and not self.anchor then self.anchor=p;self.previewKey=nil;self.shown=nil;log("Line start set");return true end
+ local rows=self:poses(p);local gm=self.group and self.group.move
+ local removed=gm and #self.group.items or (self.moving and 1 or 0)
+ if #rows==0 or #self.rows+#rows-removed>MAX then return false end
  local before={}
  local playerPos=player and player:GetWorldPos()
  if not playerPos then return false end
  for j,r in ipairs(rows) do
   local c=A.catalog[r.i];local safety=(c[6]=="building12" or c[6]=="home" or c[6]=="empty") and 10 or 3
   if (r.x-playerPos.x)^2+(r.y-playerPos.y)^2<safety*safety then log("Too close to player");return false end
-  r.uid=self.moving and self.moving.uid or self.nextId+j-1
+  r.uid=gm and self.group.items[j].record.uid or (self.moving and self.moving.uid or self.nextId+j-1)
   r.x=round(r.x,"%.5f");r.y=round(r.y,"%.5f");r.z=round(r.z,"%.5f");r.a=round(r.a,"%.6f")
  end
- if self.moving then before={clone(self.moving)} end
- if not self:commit(before,rows) then return false end
- if not self.moving then self.nextId=self.nextId+#rows end
+ if gm then for _,v in ipairs(self.group.items) do before[#before+1]=clone(v.record) end
+ elseif self.moving then before={clone(self.moving)} end
+ local expectedPath=self.line and straightpath(A.catalog[self.index]) and (self.pathGeometry or {})[self.index] or nil
+ if self.group then
+  expectedPath={};for j,v in ipairs(self.group.items) do if v.pathBox then expectedPath[rows[j].uid]=v.pathBox end end
+ end
+ if not self:commit(before,rows,expectedPath) then return false end
+ if not gm and not self.moving then self.nextId=self.nextId+#rows end
+ if gm then self.group=nil;self.shown=nil;self.previewKey=nil end
  self.moving=nil;self.anchor=nil;return true
 end
 function B:command(w)
@@ -878,6 +1031,17 @@ function B:command(w)
  -- No scene command may be triggered by a catalog click or stale browse target.
  if w.catalog==1 then log("Catalog open: choose model first");return false end
  if op==20 then return self:cancelEdit(w.epoch) end
+ if op==25 then return self:groupToggle(w) end
+ if op==26 or op==27 then
+  if w.grass==1 then return false end
+  return self:prepareGroup(op==27)
+ end
+ if op==28 or op==29 then
+  if w.grass==1 or not vegetation(A.catalog[self.index]) then log("Select a tree or bush model");return false end
+  if op==28 then local n=({[0]=3,[3]=5,[5]=7,[7]=0})[self.scatter or 0];self:resetPlacement();self.scatter=n
+  else if (self.scatter or 0)==0 then log("Activate planting first");return false end;self.scatterRadius=math.max(3,math.min(12,(self.scatterRadius or 4)+(arg<0 and -1 or 1))) end
+  self.previewKey=nil;self.shown=nil;return true
+ end
  -- Selection/rotation/grid/history are safe while pointer is over toolbar.
  if w.panel==1 and (op==1 or op==8 or op==9 or op==18 or op==19 or op==21) then return false end
  if op==18 or op==19 then if w.grass~=1 then return false end;return self:grassStroke(w,op==19) end
@@ -885,19 +1049,20 @@ function B:command(w)
   local p=self:target(w)
   if not p or not samePreview(self.shown,self:poses(p)) then log("Preview not ready at this target");return false end
   return self:place(p)
- elseif op==2 then self.anchor=nil;self.moving=nil;self.ghostKey=nil;return true
+ elseif op==2 then local line=self.line;self:resetPlacement();self.line=line;self.ghostKey=nil;return true
  elseif op==3 or op==4 then return self:step(op==3 and 1 or -1)
  elseif op==5 then self.yaw=norm(self.yaw+(arg<0 and -1 or 1)*math.pi/12);return true
  elseif op==6 then self.grid=({[0]=.5,[.5]=1,[1]=2,[2]=0})[self.grid];self.anchor=nil;return true
- elseif op==7 then local c=A.catalog[self.index];if self.moving or not (c[4]=="Fences" or c[6]=="wall" or c[6]=="short" or c[6]=="fence") then log("Line: select fence");return false end
-  self.line=not self.line;self.anchor=nil;return true
+ elseif op==7 then local c=A.catalog[self.index];if self.moving or self.group or (self.scatter or 0)>0 or not (c[4]=="Fences" or c[6]=="wall" or c[6]=="short" or c[6]=="fence" or straightpath(c)) then log("Line: select fence or straight path");return false end
+  if straightpath(c) and not ((self.pathGeometry or {})[self.index]) then log("Path bounds unavailable; preview straight segment first");return false end
+  self.line=not self.line;self.anchor=nil;self.previewKey=nil;self.shown=nil;return true
  elseif op==8 or op==9 or op==21 then
   local r=self:aim(w);if not r or (arg>0 and arg~=r.uid) then log("Aim at your Alpha18 object: target changed");return false end
   if op==9 then self.moving=nil;return self:commit({clone(r)},{}) end
   self:select(r.i);self.moving=op==8 and r or nil;self.yaw=r.a
   local base=ground(pos(r.x,r.y,r.z));if base then self.offset=math.max(-3,math.min(3,r.z-base-(A.catalog[r.i][3] or 0))) end
   return true
- elseif op==10 or op==11 then self.moving=nil;self.anchor=nil;return self:history(op==11,arg)
+ elseif op==10 or op==11 then self.group=nil;self.groupSelection={};self.moving=nil;self.anchor=nil;self.shown=nil;self.previewKey=nil;return self:history(op==11,arg)
  elseif op==12 then self.offset=math.max(-3,math.min(3,self.offset+(arg<0 and -.1 or .1)));return true
  end
  return false
@@ -984,6 +1149,9 @@ function B:poll()
    elseif detail:find("Target changed",1,true) or detail:find("Aim at",1,true) then reason=4
    elseif detail:find("limit",1,true) or detail:find("budget",1,true) or detail:find("capacity",1,true) then reason=5
    elseif detail:find("Line: select fence",1,true) then reason=10
+   elseif detail:find("Path bounds unavailable",1,true) or detail:find("Path actual bounds differ",1,true) then reason=14
+   elseif detail:find("Select group objects first",1,true) or detail:find("Group ground unavailable",1,true) then reason=15
+   elseif detail:find("Select a tree or bush",1,true) or detail:find("Activate planting first",1,true) then reason=16
    elseif detail:find("Preview not ready",1,true) then reason=11
    elseif detail:find("Too close to player",1,true) then reason=12
    elseif detail:find("Catalog open",1,true) then reason=13
@@ -998,8 +1166,8 @@ function B:poll()
  local browse=self.catalogOpen and self.matches[self.cursor] or nil
  local hide=(self.panel and not self.catalogOpen) or self.grassMode or (self.action>0 and not self.catalogOpen) or (self.catalogOpen and not browse)
  local uid=0
- if not self.panel and (self.action==1 or self.action==2 or self.action==4) then
-  local r=self:aim(w);uid=r and r.uid or 0;self.aimName=r and A.catalog[r.i][1] or nil
+ if not self.panel and (self.action==1 or self.action==2 or self.action==4 or self.action==5) then
+  local r=self:aim(w);uid=r and r.uid or 0;self.aimName=r and A.catalog[r.i][1] or nil;self.aimSelected=false;if r then for _,q in ipairs(self.groupSelection or {}) do if q.uid==r.uid then self.aimSelected=true end end end
  end
  if uid~=self.aimUid and set("aim_uid",uid) then self.aimUid=uid end
  if hide and self.hiddenGhost then return end
@@ -1028,8 +1196,13 @@ function B:draw()
  if self.grassMode and not self.panel then return end
  local c=A.catalog[self.index]
  if not self.panel then
-  if self.action==1 or self.action==2 or self.action==4 then row(0,self.aimName and ("Target: "..self.aimName.." #"..self.aimUid) or "Aim at an owned Architect object",self.aimUid>0) end
-  if self.action==0 then row(0,string.format("%s   %.0f°   grid %.1f   Z %+.1f   %s",c[1],self.yaw*180/math.pi,self.grid,self.offset,self.line and (self.anchor and "LINE B" or "LINE A") or ""),true) end
+  if self.action==1 or self.action==2 or self.action==4 or self.action==5 then row(0,self.aimName and ("Target: "..self.aimName.." #"..self.aimUid) or "Aim at an owned Architect object",self.aimUid>0) end
+  if self.action==5 then row(1,"Group: "..#(self.groupSelection or {}).."/8   "..(self.aimSelected and "Selected - click to remove" or "Click to select").."  |  Tab: Copy / Move group",true) end
+  if self.action==0 then
+   local name=self.group and ((self.group.move and "MOVE GROUP " or "COPY GROUP ")..#self.group.items) or c[1]
+   local extra=self.line and (self.anchor and "LINE B" or "LINE A") or ((self.scatter or 0)>0 and ("PLANT "..self.scatter.." / "..self.scatterRadius.."m") or "")
+   row(0,string.format("%s   %.0f°   grid %.1f   Z %+.1f   %s",name,self.yaw*180/math.pi,self.grid,self.offset,extra),true)
+  end
   return
  end
  if self.catalogOpen then

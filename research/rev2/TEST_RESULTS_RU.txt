@@ -1,0 +1,80 @@
+Локальные проверки 2027-01-02, Linux x86_64, g++ C++17.
+CMake отсутствует локально; тесты собраны напрямую g++ -std=c++17 -O2 -pthread -I labstream.
+MSVC / Windows integration / игровой тест не запускались.
+Проверка оригинального манифеста: 156 файлов неизменны.
+Проверка alpha18/check_alpha19_1_contract.py: PASS.
+17 C++ тестов (16 исходных + preflight): PASS.
+Lua: две группы test_editor.lua через texlua: PASS.
+ASan/UBSan нового preflight: PASS с ASAN_OPTIONS=detect_leaks=0
+(LeakSanitizer недоступен под ptrace среды; проверка утечек не подтверждена).
+Оригинальный код DLL: PASS (hash/RTTI/pdata/rel32; 6 mock release; 8450 cells).
+В CI добавлены portable и windows-preflight задачи без выпуска ASI.
+Ни WHGame.dll, ни игровые ресурсы не включены в этот ZIP.
+
+Повтор native теста только Linux x86_64 и точный DLL:
+g++ -std=c++17 -O2 research/rev2/test_native_surface_rebuild.cpp -o /tmp/architect-native-test
+python3 research/rev2/verify_dll.py /path/to/WHGame.dll /tmp/architect-native-test
+
+Вывод портативных C++ тестов:
+
+test_brush.log
+PASS brush tests (test sectors 31,29)
+
+test_construction.log
+PASS: command gate, session, frozen target, ACK, no retries, expiry, finite coordinate encoding
+
+test_construction_bridge.log
+PASS: actual CVar bridge with fake console, registration, ACK, frozen target, capture expiry, timeout, vtable refusal
+
+test_flight.log
+PASS flight pose, normalized motion, dt/speed/range limits, native matrix/lens, six tools, bounded held strokes and release/failure gates
+
+test_flight_bridge.log
+FLIGHT refused anchor=7f76a0
+FLIGHT refused hook install
+FLIGHT anchors PASS; native setter and input event slots installed (inactive)
+PASS actual hook glue against fake engine: anchor refusal, atomic install, setter identity, no source writes, ordinary and forced input suppression, focus/lease release, palette, unsupported state
+
+test_global_history.log
+PASS: mixed terrain/scene global chronology, exact action IDs, grouped stroke, branch invalidation, reconnect, streamed replay before Undo, capacity and ambiguity
+
+test_grass.log
+PASS: rotated footprint, overlapping discs and automatic priority, moved/deleted cell diff, strict grass/shrub allowlist, snapshot staging/revision/bounds
+
+test_grass_bridge.log
+PASS: actual independent CVar snapshot bridge, batch ACK, atomic commit, duplicate, invalid batch, world/reset epoch, stale epoch, object identity, checksum mismatch/retry
+
+test_grass_stream.log
+PASS: production pre-publication parser, exact two scale bytes, ground filter, tree rejection, snapshot deletion restoration, overlapping manual/house masks, vtable refusal, crossCell hide/restore
+
+test_material.log
+PASS: 1048576 packed words; palette/hole/weight guards; curved blend; seam refusal; 161 planned cells; exact undo/redo; profile corruption, conflicting originals and reset; menu layout
+
+test_merged.log
+PASS merged: packed XYZ, native triangular height, absolute up/down/undo, locality, ground filter, cell border and overflow
+
+test_profile.log
+PASS Alpha16+Rev5 session delta and grouped history: exact persistent replay, idempotence, seam/halo, reset/undo/redo, streaming, profile codec, corruption, real atomic filesystem/backup/lock, profile isolation
+
+test_refresh_queue.log
+PASS queue: coalescing, completion, native retry, failed parse, ABA identity, expiry, reset, bounds
+
+test_rev7.log
+PASS Rev7: ordered catalog input, bounded scroll, safe click map and wire; completion-paced restore; bounded same-cell queue; real adjacent-tile replay, rollback, seam/distance refusal and idempotence
+
+test_surface_reader.log
+PASS production read-only adapter: stable table, name, local/global palette, native coordinates, changing palette/world/node, alias and hole-sentinel refusal. No sample writes.
+
+test_surface_rebuild_preflight.log
+PASS: inclusive native footprint, neighbouring palettes, leaf/ancestor records, inventory changes, stale plan, hole and world edge; no mutations.
+
+test_tools.log
+PASS Alpha15: mode state, flatten plateau, Gaussian smooth, slope grade, seam/halo, mixed history, rollback, fuzz, HUD
+
+Native:
+PASS: DLL hash, CTerrain RTTI/vtable, function ranges and call edges.
+PASS: native 0x740fa0 releases six mesh pointers exactly once; material record identities and vector bounds unchanged.
+PASS: native 0xf6c7dc vs conservative inventory model: 8450 cells before/after synthetic brush, all weights and IDs, inclusive cross-sector boundary; height bits intact.
+Lua:
+PASS Rev7 catalog: 1406 allowed models, live browse, no mutation, categories/search, favorites/recents, preferences, ACK reason 10/13, failed ghost cooldown
+PASS: actual Lua backend, house proxy count=64, placement/move/delete, grouped fence undo/redo, save backup/rollback, grid/search, replay, session ACK/dedup/expiry, corruption; grass footprint, brush/restore history, native snapshot ACK, profile failure/reload

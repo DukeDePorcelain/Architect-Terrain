@@ -6,12 +6,14 @@
 namespace construction {
 // Fields shared with the Lua bridge. All are signed 32 bit integer CVars.
 // World positions in millimetres, direction in millionths. No entity pointers.
-enum Field { Active, Session, Tick, Seq, Op, Arg, X,Y,Z,PX,PY,PZ,DX,DY,DZ,Valid,Panel,GrassTool,ActionId,Epoch,CatalogOpen,Ack,Ready,Result,Reason,Receipt,PreviewState,AimUid,PreviewReason,PreviewBuildSerial,PreviewCpuMs, Count };
+enum Field { Active, Session, Tick, Seq, Op, Arg, X,Y,Z,PX,PY,PZ,DX,DY,DZ,Valid,Panel,GrassTool,ActionId,Epoch,CatalogOpen,Ack,Ready,Result,Reason,Receipt,PreviewState,AimUid,PreviewReason,PreviewBuildSerial,PreviewCpuMs, Protocol, Count };
 inline constexpr const char* names[Count]={
  "at18_active","at18_session","at18_tick","at18_seq","at18_op","at18_arg",
  "at18_x","at18_y","at18_z","at18_px","at18_py","at18_pz","at18_dx","at18_dy","at18_dz",
- "at18_valid","at18_panel","at18_grass","at18_action","at18_epoch","at18_catalog","at18_ack","at18_ready","at18_result","at18_reason","at18_receipt","at18_preview","at18_aim_uid","at18_preview_reason","at18_preview_build_serial","at18_preview_cpu_ms"};
-enum Command { None, Place, Cancel, Next, Prev, Rotate, Grid, Line, Move, Delete, Undo, Redo, Height, SearchChar, SearchBack, SearchClear, SearchSelect, SearchStep, GrassHide, GrassRestore, CancelSession, Duplicate, SearchCategory, CatalogFavorite, CatalogHighlight };
+ "at18_valid","at18_panel","at18_grass","at18_action","at18_epoch","at18_catalog","at18_ack","at18_ready","at18_result","at18_reason","at18_receipt","at18_preview","at18_aim_uid","at18_preview_reason","at18_preview_build_serial","at18_preview_cpu_ms","at18_protocol"};
+enum Command { None, Place, Cancel, Next, Prev, Rotate, Grid, Line, Move, Delete, Undo, Redo, Height, SearchChar, SearchBack, SearchClear, SearchSelect, SearchStep, GrassHide, GrassRestore, CancelSession, Duplicate, SearchCategory, CatalogFavorite, CatalogHighlight, GroupToggle, GroupCopy, GroupMove, ScatterCycle, ScatterRadius };
+inline constexpr int SceneProtocol=19;
+inline constexpr bool extension_op(int op){return op>=GroupToggle&&op<=ScatterRadius;}
 struct Target {
  int x=0,y=0,z=0,px=0,py=0,pz=0,dx=0,dy=0,dz=0;
  bool valid=false,panel=false,grass=false,catalog=false;int action=0,epoch=0;
@@ -43,7 +45,7 @@ public:
  void pulse(uint64_t now){if(on_)heartbeat_=now;}
  bool live(uint64_t now)const{return on_&&!fault_&&now>=heartbeat_&&now-heartbeat_<=350;}
  bool send(int op,int arg,Target t,uint64_t now){
-  if(!ready()||busy()||op<=None||op>CatalogHighlight||seq_>=16000000||!live(now))return false;
+  if(!ready()||busy()||op<=None||op>ScatterRadius||seq_>=16000000||!live(now))return false;
   pending_={session_,++seq_,op,arg,now,t};return true;
  }
  void observe(int ready,int ack,int result,uint64_t now,int reason=0,int receipt=0){

@@ -1,93 +1,78 @@
 param(
-  [string]$Asi,
-  [switch]$DisableTpvCamera,
-  [switch]$UseBundledBuilder,
-  [string]$GameBin = 'D:\Kingdom Come Deliverance II\Bin\Win64MasterMasterSteamPGO'
+ [string]$Asi,
+ [string]$GameBin='D:\Kingdom Come Deliverance II\Bin\Win64MasterMasterSteamPGO'
 )
-$ErrorActionPreference = 'Stop'
-if (Get-Process -Name 'KingdomCome','KingdomComeDeliverance2' -ErrorAction SilentlyContinue) { throw 'Close KCD2 first.' }
-if (!(Test-Path -LiteralPath (Join-Path $GameBin 'WHGame.dll'))) { throw "WHGame.dll not found in $GameBin" }
-$expectedDll = 'B5C529279C73950B5F53A30B5554F94EBE176A5A551823BFDFD6FD74425148A2'
-if ((Get-FileHash -LiteralPath (Join-Path $GameBin 'WHGame.dll') -Algorithm SHA256).Hash -ne $expectedDll) { throw 'Unsupported WHGame.dll hash; no ASI changed.' }
-if (!$Asi) {
-  $root = Split-Path -Parent $PSScriptRoot
-  $items = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter 'ArchitectTerrainAlpha18Rev7.asi')
-  if ($items.Count -ne 1) { throw 'Specify -Asi with the path to ArchitectTerrainAlpha18Rev7.asi.' }
-  $Asi = $items[0].FullName
-}
-if (!(Test-Path -LiteralPath $Asi -PathType Leaf)) { throw "ASI not found: $Asi" }
-if ([IO.Path]::GetFileName($Asi) -ne 'ArchitectTerrainAlpha18Rev7.asi') { throw 'Wrong ASI name; expected Alpha18 Rev7.' }
-$bytes = [IO.File]::ReadAllBytes($Asi)
-if ($bytes.Length -lt 4096 -or $bytes[0] -ne 77 -or $bytes[1] -ne 90) { throw 'Invalid PE.' }
-$pe = [BitConverter]::ToInt32($bytes,60)
-if ($pe -lt 64 -or $pe -gt ($bytes.Length-24) -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664) { throw 'Expected a Windows x64 ASI.' }
-if (Test-Path -LiteralPath (Join-Path $GameBin 'ArchitectTerrainAlpha18Rev7.asi')) { throw 'Rev7 already installed. Roll back to Rev6 before reinstalling, to preserve a valid rollback.' }
-if (!(Test-Path -LiteralPath (Join-Path $GameBin 'ArchitectTerrainAlpha18Rev6.asi') -PathType Leaf)) { throw 'Active Alpha18 Rev6 baseline required for this upgrade and rollback.' }
-$stamp = (Get-Date -Format yyyyMMddHHmmss) + '.' + [guid]::NewGuid().ToString('N').Substring(0,8)
-$backup = Join-Path $GameBin ("ArchitectAlpha18Rev7-backup." + $stamp)
-New-Item -ItemType Directory -Path $backup | Out-Null
-$target = Join-Path $GameBin 'ArchitectTerrainAlpha18Rev7.asi'
-$staged = Join-Path $GameBin ("ArchitectTerrainAlpha18Rev7.staging." + $stamp)
-$files = @(Get-ChildItem -LiteralPath $GameBin -File -Filter 'ArchitectTerrain*.asi' | Where-Object { $_.Name -ne 'ArchitectTerrain.asi' })
-# The old Cleanup TEST hook can patch the same decoded buffers. Keep the
-# binary and its INI in place/backed up, but do not load both hooks.
-$grass = Join-Path $GameBin 'ArchitectGrass.asi'
-if (Test-Path -LiteralPath $grass -PathType Leaf) { $files += (Get-Item -LiteralPath $grass) }
-$tpv = Join-Path $GameBin 'KCD2_TPVCamera.asi' 
-if (Test-Path -LiteralPath $tpv -PathType Leaf) {
-  if ($DisableTpvCamera) { $files += (Get-Item -LiteralPath $tpv) }
-  else { Write-Warning 'TPV Camera is active. Alpha18 freecam will refuse; rerun installer with -DisableTpvCamera or disable TPV manually.' }
-}
+$ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'patch_builder.ps1')
-$builder = New-ArchitectBuilderStage -GameBin $GameBin -StageTag $stamp -UseBundledBuilder:$UseBundledBuilder
-$pakBackup = Join-Path $backup 'architect.pak.original'
-$pakInstalled = $false
-$newModFiles = @()
-$moved = @()
-try {
-  Copy-Item -LiteralPath $Asi -Destination $staged
-  if ((Get-FileHash -LiteralPath $staged).Hash -ne (Get-FileHash -LiteralPath $Asi).Hash) { throw 'Stage hash mismatch' }
-  foreach ($file in $files) {
-    Move-Item -LiteralPath $file.FullName -Destination (Join-Path $backup ($file.Name + ".disabled"))
-    $moved += $file.Name
-  }
-  if ($builder.Original) {
-    [IO.File]::Replace($builder.Stage,$builder.Destination,$pakBackup)
-  } else {
-    Move-Item -LiteralPath $builder.Stage -Destination $builder.Destination
-  }
-  $pakInstalled = $true
-  if (!$builder.Original) {
-    foreach ($name in @('mod.manifest','mod.cfg')) {
-      $destFile=Join-Path $builder.Mod $name
-      if (!(Test-Path -LiteralPath $destFile)) {
-        Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) ("construction\backend\"+$name)) -Destination $destFile
-        $newModFiles += $destFile
-      }
-    }
-  }
-  if ((Get-FileHash -LiteralPath $builder.Destination).Hash -ne $builder.Hash){throw 'Installed PAK hash mismatch'}
-  @{destination=$builder.Destination;original=$builder.Original;installedHash=$builder.Hash;newFiles=@($newModFiles)} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $backup 'builder-install.json') -Encoding UTF8
-  Move-Item -LiteralPath $staged -Destination $target
-} catch {
-  if ($pakInstalled) {
-    if ($builder.Original -and (Test-Path -LiteralPath $pakBackup)) {
-      [IO.File]::Copy($pakBackup,$builder.Destination,$true)
-    } elseif (!$builder.Original -and (Test-Path -LiteralPath $builder.Destination)) {
-      Remove-Item -LiteralPath $builder.Destination -Force
-    }
-    foreach ($f in $newModFiles){if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f -Force}}
-  }
-  if (Test-Path -LiteralPath $builder.Stage) {Remove-Item -LiteralPath $builder.Stage -Force}
-  if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged }
-  foreach ($name in $moved) {
-    $from = Join-Path $backup ($name + ".disabled")
-    $to = Join-Path $GameBin $name
-    if (!(Test-Path -LiteralPath $to)) { Move-Item -LiteralPath $from -Destination $to }
-  }
-  throw
+function Hash([string]$p){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash}
+if(Get-Process -Name 'KingdomCome','KingdomComeDeliverance2' -ErrorAction SilentlyContinue){throw 'Close KCD2 first.'}
+$GameBin=(Resolve-Path -LiteralPath $GameBin).Path
+$newName='ArchitectTerrainAlpha19Scene.asi'
+$target=Join-Path $GameBin $newName
+$dll=Join-Path $GameBin 'WHGame.dll'
+if(!(Test-Path -LiteralPath $dll -PathType Leaf) -or (Hash $dll) -ne 'B5C529279C73950B5F53A30B5554F94EBE176A5A551823BFDFD6FD74425148A2'){throw 'Unsupported WHGame.dll. Nothing changed.'}
+$previous=@(Get-ChildItem -LiteralPath $GameBin -File -Filter '*.asi' | Where-Object {$_.Name -in @('ArchitectTerrainAlpha18Rev7.asi','ArchitectTerrainAlpha19_1.asi')})
+if($previous.Count -ne 1){throw 'Exactly one active Rev7 or Alpha19.1 baseline required.'}
+$oldName=$previous[0].Name;$old=$previous[0].FullName
+$conflicts=@(Get-ChildItem -LiteralPath $GameBin -File -Filter '*.asi' | Where-Object {
+ ($_.Name -like 'ArchitectTerrain*.asi' -and $_.Name -notin @('ArchitectTerrain.asi',$oldName)) -or
+ $_.Name -in @('ArchitectGrass.asi','KCD2_TPVCamera.asi')
+})
+if($conflicts.Count){throw ('Disable conflicting modules before installing: '+($conflicts.Name -join ', '))}
+if(!$Asi){
+ $files=@(Get-ChildItem -LiteralPath (Split-Path -Parent $PSScriptRoot) -Recurse -File -Filter $newName)
+ if($files.Count -ne 1){throw "Specify -Asi with the path to $newName"}
+ $Asi=$files[0].FullName
 }
-Write-Host "ALPHA18 REV7 INSTALLED" -ForegroundColor Green
-Write-Host "Previous ASIs saved in $backup"
-Write-Host 'ArchitectTerrain.asi and terrain profiles untouched. Previous ArchitectGrass.asi backed up/disabled if active; Rev7 owns vegetation. Builder PAK patched.'
+if(!(Test-Path -LiteralPath $Asi -PathType Leaf) -or [IO.Path]::GetFileName($Asi) -ne $newName){throw 'Wrong or missing Alpha19 Scene ASI.'}
+$bytes=[IO.File]::ReadAllBytes($Asi)
+if($bytes.Length -lt 4096 -or $bytes[0] -ne 77 -or $bytes[1] -ne 90){throw 'Invalid PE.'}
+$pe=[BitConverter]::ToInt32($bytes,60)
+if($pe -lt 64 -or $pe -gt ($bytes.Length-24) -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664){throw 'Expected Windows x64 ASI.'}
+$tag=(Get-Date -Format yyyyMMddHHmmss)+'.'+[guid]::NewGuid().ToString('N').Substring(0,8)
+$backup=Join-Path $GameBin ("ArchitectAlpha19Scene-backup."+$tag)
+$stage=Join-Path $GameBin ("ArchitectTerrainAlpha19Scene.stage."+$tag)
+$saved=Join-Path $backup ($oldName+'.disabled')
+$pakBackup=Join-Path $backup 'architect.pak.original'
+$pak=Join-Path (Split-Path -Parent (Split-Path -Parent $GameBin)) 'Mods\architect\Data\architect.pak'
+$oldHash=Hash $old;$newHash=Hash $Asi;$oldPakHash=Hash $pak
+$builder=$null;$swapped=$false;$oldMoved=$false;$newMoved=$false
+New-Item -ItemType Directory -Path $backup | Out-Null
+try{
+ $builder=New-ArchitectBuilderStage -GameBin $GameBin -StageTag $tag -RequireRev7
+ if(!$builder.Original -or $builder.Destination -ne $pak -or (Hash $pak) -ne $oldPakHash){throw 'PAK changed during staging.'}
+ Copy-Item -LiteralPath $Asi -Destination $stage
+ if((Hash $stage) -ne $newHash){throw 'Staged ASI hash mismatch.'}
+ # Backup both components, verify before switching anything.
+ Copy-Item -LiteralPath $pak -Destination $pakBackup
+ if((Hash $pakBackup) -ne $oldPakHash){throw 'PAK backup mismatch.'}
+ $m=@{old=$oldName;new=$newName;oldHash=$oldHash;newHash=$newHash;pakOriginalHash=$oldPakHash;pakInstalledHash=$builder.Hash}
+ $m | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $backup 'install.json') -Encoding UTF8
+ if((Hash $old) -ne $oldHash -or (Hash $pak) -ne $oldPakHash -or (Hash $builder.Stage) -ne $builder.Hash -or (Test-Path -LiteralPath $target)){throw 'Files changed during staging.'}
+ if(Get-Process -Name 'KingdomCome','KingdomComeDeliverance2' -ErrorAction SilentlyContinue){throw 'Game launched during staging.'}
+ Move-Item -LiteralPath $old -Destination $saved;$oldMoved=$true
+ [IO.File]::Replace($builder.Stage,$pak,[NullString]::Value);$swapped=$true
+ if((Hash $pak) -ne $builder.Hash){throw 'Installed PAK hash mismatch.'}
+ Move-Item -LiteralPath $stage -Destination $target;$newMoved=$true
+ if((Hash $target) -ne $newHash){throw 'Installed ASI hash mismatch.'}
+}catch{
+ $installError=$_
+ # Only restore our files, never overwrite a newly installed foreign ASI.
+ if($newMoved -and (Test-Path -LiteralPath $target)){Move-Item -LiteralPath $target -Destination (Join-Path $backup ($newName+'.failed'))}
+ $currentPakHash=if(Test-Path -LiteralPath $pak -PathType Leaf){Hash $pak}else{''}
+ if($builder -and ($swapped -or $currentPakHash -eq $builder.Hash -or !$currentPakHash)){
+  $restore=$pak+'.restore.'+$tag
+  Copy-Item -LiteralPath $pakBackup -Destination $restore
+  if(Test-Path -LiteralPath $pak){[IO.File]::Replace($restore,$pak,[NullString]::Value)}else{[IO.File]::Move($restore,$pak)}
+  if((Hash $pak) -ne $oldPakHash){throw "PAK recovery failed. Backup: $backup"}
+ }
+ if($oldMoved -and ((Hash $pak) -ne $oldPakHash)){throw "PAK has unexpected contents. Previous ASI remains disabled; backup: $backup"}
+ if($oldMoved -and !(Test-Path -LiteralPath $old)){Move-Item -LiteralPath $saved -Destination $old}
+ if(Test-Path -LiteralPath $stage){Remove-Item -LiteralPath $stage}
+ if($builder -and (Test-Path -LiteralPath $builder.Stage)){Remove-Item -LiteralPath $builder.Stage}
+ throw $installError
+}
+Write-Host 'ALPHA19 SCENE TOOLS INSTALLED (surface painting remains read-only)' -ForegroundColor Green
+Write-Host "Rollback backup: $backup"
+Write-Host 'Existing terrain profiles, saved scenes, game saves and stable ASI unchanged.'
 Get-ChildItem -LiteralPath $GameBin -File -Filter '*.asi' | Select-Object Name

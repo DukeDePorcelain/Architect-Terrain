@@ -1,0 +1,24 @@
+
+inputs/WHGame(7).dll:     file format pei-x86-64
+
+
+Disassembly of section .text:
+
+000000018349bc70 <.text+0x349ac70>:
+   18349bc70:	48 83 ec 28          	sub    rsp,0x28
+   18349bc74:	48 83 3d 24 94 ff 01 	cmp    QWORD PTR [rip+0x1ff9424],0x0        # 0x1854950a0
+   18349bc7b:	00 
+   18349bc7c:	74 24                	je     0x18349bca2
+   18349bc7e:	85 d2                	test   edx,edx
+   18349bc80:	78 14                	js     0x18349bc96
+   18349bc82:	45 85 c0             	test   r8d,r8d
+   18349bc85:	78 0f                	js     0x18349bc96
+   18349bc87:	8b 05 63 24 48 01    	mov    eax,DWORD PTR [rip+0x1482463]        # 0x18491e0f0
+   18349bc8d:	3b d0                	cmp    edx,eax
+   18349bc8f:	7d 05                	jge    0x18349bc96
+   18349bc91:	44 3b c0             	cmp    r8d,eax
+   18349bc94:	7c 0c                	jl     0x18349bca2
+   18349bc96:	48 8d 0d f3 a7 2d 01 	lea    rcx,[rip+0x12da7f3]        # 0x184776490
+   18349bc9d:	e8 2a 8b 30 fe       	call   0x1817a47cc
+   18349bca2:	48 83 c4 28          	add    rsp,0x28
+   18349bca6:	c3                   	ret

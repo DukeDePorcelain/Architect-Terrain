@@ -1,0 +1,70 @@
+
+inputs/WHGame(7).dll:     file format pei-x86-64
+
+
+Disassembly of section .text:
+
+000000018048686c <.text+0x48586c>:
+   18048686c:	48 83 ec 28          	sub    rsp,0x28
+   180486870:	8b 81 e0 00 00 00    	mov    eax,DWORD PTR [rcx+0xe0]
+   180486876:	45 33 c9             	xor    r9d,r9d
+   180486879:	ff c8                	dec    eax
+   18048687b:	4c 8b d9             	mov    r11,rcx
+   18048687e:	85 d2                	test   edx,edx
+   180486880:	44 0f 49 ca          	cmovns r9d,edx
+   180486884:	41 3b c1             	cmp    eax,r9d
+   180486887:	44 0f 4c c8          	cmovl  r9d,eax
+   18048688b:	45 33 d2             	xor    r10d,r10d
+   18048688e:	45 85 c0             	test   r8d,r8d
+   180486891:	45 0f 49 d0          	cmovns r10d,r8d
+   180486895:	4c 8b 41 10          	mov    r8,QWORD PTR [rcx+0x10]
+   180486899:	41 3b c2             	cmp    eax,r10d
+   18048689c:	44 0f 4c d0          	cmovl  r10d,eax
+   1804868a0:	4c 3b 41 18          	cmp    r8,QWORD PTR [rcx+0x18]
+   1804868a4:	0f 84 a7 00 00 00    	je     0x180486951
+   1804868aa:	8b 49 60             	mov    ecx,DWORD PTR [rcx+0x60]
+   1804868ad:	41 8b c1             	mov    eax,r9d
+   1804868b0:	d3 f8                	sar    eax,cl
+   1804868b2:	41 0f af 40 08       	imul   eax,DWORD PTR [r8+0x8]
+   1804868b7:	41 8a 4b 60          	mov    cl,BYTE PTR [r11+0x60]
+   1804868bb:	48 63 d0             	movsxd rdx,eax
+   1804868be:	49 63 c2             	movsxd rax,r10d
+   1804868c1:	48 d3 f8             	sar    rax,cl
+   1804868c4:	48 03 d0             	add    rdx,rax
+   1804868c7:	49 8b 00             	mov    rax,QWORD PTR [r8]
+   1804868ca:	48 8b 0c d0          	mov    rcx,QWORD PTR [rax+rdx*8]
+   1804868ce:	48 85 c9             	test   rcx,rcx
+   1804868d1:	74 7e                	je     0x180486951
+   1804868d3:	4c 8b 81 c8 00 00 00 	mov    r8,QWORD PTR [rcx+0xc8]
+   1804868da:	4d 85 c0             	test   r8,r8
+   1804868dd:	74 72                	je     0x180486951
+   1804868df:	4c 8b 99 d8 00 00 00 	mov    r11,QWORD PTR [rcx+0xd8]
+   1804868e6:	4d 85 db             	test   r11,r11
+   1804868e9:	74 66                	je     0x180486951
+   1804868eb:	33 c0                	xor    eax,eax
+   1804868ed:	66 89 44 24 30       	mov    WORD PTR [rsp+0x30],ax
+   1804868f2:	88 44 24 32          	mov    BYTE PTR [rsp+0x32],al
+   1804868f6:	66 89 44 24 33       	mov    WORD PTR [rsp+0x33],ax
+   1804868fb:	88 44 24 35          	mov    BYTE PTR [rsp+0x35],al
+   1804868ff:	0f b7 81 d0 00 00 00 	movzx  eax,WORD PTR [rcx+0xd0]
+   180486906:	0f b6 89 d2 00 00 00 	movzx  ecx,BYTE PTR [rcx+0xd2]
+   18048690d:	41 d3 f9             	sar    r9d,cl
+   180486910:	41 d3 fa             	sar    r10d,cl
+   180486913:	48 8d 4c 24 38       	lea    rcx,[rsp+0x38]
+   180486918:	8d 50 fe             	lea    edx,[rax-0x2]
+   18048691b:	44 23 ca             	and    r9d,edx
+   18048691e:	44 23 d2             	and    r10d,edx
+   180486921:	44 0f af c8          	imul   r9d,eax
+   180486925:	45 03 ca             	add    r9d,r10d
+   180486928:	43 8b 14 88          	mov    edx,DWORD PTR [r8+r9*4]
+   18048692c:	81 e2 ff ff 0f 00    	and    edx,0xfffff
+   180486932:	89 54 24 38          	mov    DWORD PTR [rsp+0x38],edx
+   180486936:	48 8d 54 24 30       	lea    rdx,[rsp+0x30]
+   18048693b:	e8 d4 fe ff ff       	call   0x180486814
+   180486940:	0f b6 44 24 30       	movzx  eax,BYTE PTR [rsp+0x30]
+   180486945:	83 e0 0f             	and    eax,0xf
+   180486948:	42 8a 04 18          	mov    al,BYTE PTR [rax+r11*1]
+   18048694c:	48 83 c4 28          	add    rsp,0x28
+   180486950:	c3                   	ret
+   180486951:	b0 7f                	mov    al,0x7f
+   180486953:	eb f7                	jmp    0x18048694c

@@ -1,0 +1,57 @@
+=== test_brush ===
+PASS brush tests (test sectors 31,29)
+=== test_construction ===
+PASS: command gate, session, frozen target, ACK, no retries, expiry, finite coordinate encoding
+=== test_construction_bridge ===
+PASS: actual CVar bridge with fake console, registration, ACK, frozen target, capture expiry, timeout, vtable refusal
+=== test_flight ===
+PASS flight pose, normalized motion, dt/speed/range limits, native matrix/lens, six tools, bounded held strokes and release/failure gates
+=== test_flight_bridge ===
+FLIGHT refused anchor=7f76a0
+FLIGHT refused hook install
+FLIGHT anchors PASS; native setter and input event slots installed (inactive)
+PASS actual hook glue against fake engine: anchor refusal, atomic install, setter identity, no source writes, ordinary and forced input suppression, focus/lease release, palette, unsupported state
+=== test_global_history ===
+PASS: mixed terrain/scene global chronology, exact action IDs, grouped stroke, branch invalidation, reconnect, streamed replay before Undo, capacity and ambiguity
+=== test_grass ===
+PASS: rotated footprint, overlapping discs and automatic priority, moved/deleted cell diff, strict grass/shrub allowlist, snapshot staging/revision/bounds
+=== test_grass_bridge ===
+PASS: actual independent CVar snapshot bridge, batch ACK, atomic commit, duplicate, invalid batch, world/reset epoch, stale epoch, object identity, checksum mismatch/retry
+=== test_grass_stream ===
+PASS: production pre-publication parser, exact two scale bytes, ground filter, tree rejection, snapshot deletion restoration, overlapping manual/house masks, vtable refusal, crossCell hide/restore
+=== test_merged ===
+PASS merged: packed XYZ, native triangular height, absolute up/down/undo, locality, ground filter, cell border and overflow
+=== test_profile ===
+PASS Alpha16+Rev5 session delta and grouped history: exact persistent replay, idempotence, seam/halo, reset/undo/redo, streaming, profile codec, corruption, real atomic filesystem/backup/lock, profile isolation
+=== test_refresh_queue ===
+PASS queue: coalescing, completion, native retry, failed parse, ABA identity, expiry, reset, bounds
+=== test_rev7 ===
+PASS Rev7: ordered catalog input, bounded scroll, safe click map and wire; completion-paced restore; bounded same-cell queue; real adjacent-tile replay, rollback, seam/distance refusal and idempotence
+=== test_tools ===
+PASS Alpha15: mode state, flatten plateau, Gaussian smooth, slope grade, seam/halo, mixed history, rollback, fuzz, HUD
+=== new material core ===
+PASS: 1048576 packed words; palette/hole/weight guards; curved blend; seam refusal; 161 planned cells; exact undo/redo; profile corruption, conflicting originals and reset; menu layout
+=== native decoder ===
+PASS: original WHGame.dll x86-64 decoder RVA 0x486814 executed offline, all 1,048,576 packed values identical, output bounds intact.
+=== production reader (fake memory) ===
+PASS production read-only adapter: stable table, name, local/global palette, native coordinates, changing palette/world/node, alias and hole-sentinel refusal. No sample writes.
+=== native byte anchors ===
+PASS SHA256 b5c529279c73950b5f53a30b5554f94ebe176a5a551823bfdfd6fd74425148a2: 19 byte anchors, 7 vtable slots, 4 call/jump targets, 2 call encodings, 3 native input labels
+PASS: DLL hash, 7 console byte anchors, 5 console slots, 7 prior CGF slots (not invoked)
+PASS: exact WHGame SHA256; 7 asset-table/scale/physics anchors, statobj path slot, 1/64 scale, 2 stream slots
+PASS: exact WHGame SHA256; Lua GetCVar float read, SetCVar number/string branches; 6 byte anchors, 3 integer CVar slots; exact float wire range
+PASS: all five Surface API native anchors in exact input DLL.
+=== Lua 1.4 ===
+PASS Rev7 catalog: 1406 allowed models, live browse, no mutation, categories/search, favorites/recents, preferences, ACK reason 10/13, failed ghost cooldown
+PASS: actual Lua backend, house proxy count=64, placement/move/delete, grouped fence undo/redo, save backup/rollback, grid/search, replay, session ACK/dedup/expiry, corruption; grass footprint, brush/restore history, native snapshot ACK, profile failure/reload
+=== Lua 1.5 ===
+PASS Rev7 catalog: 1415 allowed models, live browse, no mutation, categories/search, favorites/recents, preferences, ACK reason 10/13, failed ghost cooldown
+PASS: actual Lua backend, house proxy count=66, placement/move/delete, grouped fence undo/redo, save backup/rollback, grid/search, replay, session ACK/dedup/expiry, corruption; grass footprint, brush/restore history, native snapshot ACK, profile failure/reload
+=== package contract ===
+PASS: Rev7 action receipts, history, catalog, pacing and settings; new checked read-only Surface API/preview; height-write isolation; no new native calls; ASI-only upgrade/rollback contract.
+=== sanitizers (material) ===
+PASS: 1048576 packed words; palette/hole/weight guards; curved blend; seam refusal; 161 planned cells; exact undo/redo; profile corruption, conflicting originals and reset; menu layout
+All locally available checks finished. MSVC / PowerShell / KCD2 live not run here.
+PASS: original WHGame.dll x86-64 decoder RVA 0x486814 executed offline, all 1,048,576 packed values identical, output bounds intact.
+PASS: original native surface query RVA 0x48686c, 8192 cells across two different local palettes, boundary, missing node, clamp and hole.
+PASS: original Rev7 construction/Lua, labstream, transaction, profile, history, flight, vegetation, queue headers byte-identical.

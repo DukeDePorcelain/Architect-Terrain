@@ -1,8 +1,8 @@
-name: Architect Terrain Alpha18 Rev7 Windows x64
+name: Architect Alpha19 Scene Tools Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [architect-terrain-alpha18-rev7]
+    branches: [architect-terrain-alpha19-scene]
 jobs:
   portable:
     runs-on: ubuntu-latest
@@ -11,7 +11,7 @@ jobs:
       - run: cmake -S alpha18 -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
-      - run: python3 alpha18/check_rev7_contract.py
+      - run: python3 alpha18/check_alpha19_scene_contract.py
       - run: sudo apt-get update && sudo apt-get install -y lua5.4
       - run: lua5.4 construction/test_editor.lua construction
   integration:
@@ -29,21 +29,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S alpha18 -B build -A x64
-      - run: cmake --build build --config Release --target ArchitectTerrainAlpha18Rev7 test_brush test_merged test_refresh_queue test_tools test_profile test_flight test_construction test_grass test_global_history test_rev7
+      - run: cmake --build build --config Release --target ArchitectTerrainAlpha19Scene test_brush test_merged test_refresh_queue test_tools test_profile test_flight test_construction test_grass test_global_history test_rev7 test_material test_surface_rebuild_preflight
       - run: ctest --test-dir build -C Release -LE integration --output-on-failure
       - uses: actions/upload-artifact@v4
         with:
-          name: Architect-Terrain-Alpha18-Rev7-Win64
+          name: Architect-Terrain-Alpha19-Scene-Win64
           path: |
-            build/Release/ArchitectTerrainAlpha18Rev7.asi
+            build/Release/ArchitectTerrainAlpha19Scene.asi
             scripts/install.ps1
             scripts/rollback.ps1
             scripts/profile.ps1
             scripts/patch_builder.ps1
             construction/alpha18.lua
-            construction/backend/
-            README_ALPHA18_REV7_RU.txt
-            REV7_CHECKLIST_RU.txt
-            REV7_EVIDENCE_RU.txt
-            alpha18/TESTS_ALPHA18_REV7.txt
+            README_ALPHA19_SCENE_RU.txt
+            ALPHA19_SCENE_REPORT_RU.txt
+            SURFACE_EVIDENCE_RU.txt
+            ALPHA19_SCENE_SHA256.txt
+            alpha18/TESTS_ALPHA19_SCENE.txt
           if-no-files-found: error
