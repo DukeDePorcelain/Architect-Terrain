@@ -48,7 +48,7 @@ int main(){
  val(Ready)=1;val(Ack)=0;tick(150);CHECK(status().ready);
  CHECK(command(Place,0,t,152));Target t2=t;t2.x=270000;update(t2,170);tick(200);
  CHECK(val(Seq)==1&&val(Op)==Place&&val(X)==251000&&val(ActionId)==3);
- val(Ack)=1;val(Result)=1;val(Reason)=0;val(Receipt)=73;val(PreviewState)=1;val(AimUid)=4;tick(250);CHECK(!status().busy&&status().result==1&&val(X)==270000&&status().completed.receipt==73&&status().preview==1&&status().aimUid==4);
+ val(Ack)=1;val(Result)=1;val(Reason)=0;val(Receipt)=73;val(PreviewState)=2;val(AimUid)=4;val(PreviewReason)=5;val(PreviewBuildSerial)=12;val(PreviewCpuMs)=17;tick(250);CHECK(!status().busy&&status().result==1&&val(X)==270000&&status().completed.receipt==73&&status().preview==2&&status().aimUid==4&&status().previewReason==5&&status().previewBuildSerial==12&&status().previewCpuMs==17);
  freecam::active=false;tick(300);CHECK(val(Active)==0&&!wanted());
  freecam::active=true;CHECK(begin(350));update(t,350);tick(350);CHECK(val(Session)==2&&val(Active)==1);
  val(Ready)=2;val(Ack)=0;tick(400);CHECK(status().ready);

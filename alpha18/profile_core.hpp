@@ -200,7 +200,7 @@ class Scheduler {
 public:
  unsigned unavailable=0,mismatch=0,checked=0;
  void reset(){sectorCursor=tileCursor=0;unavailable=mismatch=checked=0;}
- template<class Io> brush::Stroke next(Io&io,const brush::Editor&ed,const Profile&p,double x,double y){
+ template<class Io> brush::Stroke next(Io&io,const brush::Editor&ed,const Profile&p,double x,double y,bool allowPair=false){
   unavailable=mismatch=checked=0;
   if(!at::inside(x,y)||p.sectors.empty())return {};
   std::vector<int> nearby;const int sx=int(x/64),sy=int(y/64);
@@ -220,7 +220,18 @@ public:
     if(std::hypot(t.first*8.+4-x,t.second*8.+4-y)<=96.)missing.insert(t);
    }
    if(!missing.empty()){
-    auto it=missing.begin();std::advance(it,tileCursor++%missing.size());return p.tile(*it);
+    auto it=missing.begin();std::advance(it,tileCursor++%missing.size());auto out=p.tile(*it);
+    if(allowPair){
+     // Both tiles were observed missing in the same fingerprint-checked
+     // snapshot. Recheck every word in replay before touching game memory.
+     for(const auto&d:std::array<TileId,4>{{{1,0},{-1,0},{0,1},{0,-1}}}){
+      TileId neighbour{it->first+d.first,it->second+d.second};if(!missing.count(neighbour))continue;
+      auto extra=p.tile(neighbour);if(extra.empty())continue;
+      auto joined=out;joined.insert(joined.end(),extra.begin(),extra.end());
+      if(brush::compact_replay_pair(joined))return joined;
+     }
+    }
+    return out;
    }
   }
   return {};

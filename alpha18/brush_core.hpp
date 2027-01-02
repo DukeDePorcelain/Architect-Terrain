@@ -25,6 +25,23 @@ struct View { uintptr_t node=0; Node n{}; Words w{}; };
 struct SectorHeights { float base=0,step=0; Words baseline{},expected{}; };
 struct Edit { int key=0; uint32_t index=0, from=0, to=0; };
 using Stroke=std::vector<Edit>;
+// A second restore tile is allowed only for a compact, interior same-sector
+// pair. Never bridge a sector seam, a missing tile or distant terrain.
+// The original 8m replay remains the default for Undo/session rollback.
+inline bool compact_replay_pair(const Stroke&patch){
+ if(patch.empty()||patch.size()>128)return false;
+ const int key=patch.front().key;
+ if(key<0||key>=Side*Side)return false;
+ int minx=8,miny=8,maxx=-1,maxy=-1;
+ for(const auto&e:patch){
+  if(e.key!=key||e.index>=at::Words)return false;
+  const int x=int(e.index/Grid),y=int(e.index%Grid);
+  if(x<=0||x>=64||y<=0||y>=64)return false;
+  minx=std::min(minx,x/8);maxx=std::max(maxx,x/8);
+  miny=std::min(miny,y/8);maxy=std::max(maxy,y/8);
+ }
+ return maxx-minx+maxy-miny==1;
+}
 enum class Status { Ok, Empty, Refused, Conflict, Failed, Locked, RefreshRefused };
 struct Result {
  Status status=Status::Refused; const char* why="";
@@ -315,11 +332,12 @@ public:
  // The validator checks the complete original sector fingerprint and codes.
  // All shared copies (including untouched neighbours) are checked before
  // writes; unchanged copies are never spuriously added to the write set.
- template<class Io> Result replay(Io&io,const Stroke&requested,const ViewGuard&verify,const Refresh&refresh={}){
+ template<class Io> Result replay(Io&io,const Stroke&requested,const ViewGuard&verify,const Refresh&refresh={},bool allowPair=false){
   Result r;purgedCount=0;
   auto finish=[&](Status status,const char*why){r.status=status;r.why=why;r.purged=purgedCount;return r;};
   if(lockedFlag)return finish(Status::Locked,"editor locked");
   if(!verify||requested.empty()||requested.size()>400)return finish(Status::Refused,"invalid replay tile");
+  const bool pair=allowPair&&compact_replay_pair(requested);
   Views views;Stroke s;std::map<std::pair<int,uint32_t>,Edit> desired;
   std::map<std::pair<int,int>,bool> coordinates;
   int tileX=-1,tileY=-1;
@@ -329,7 +347,7 @@ public:
    if(!desired.emplace(std::make_pair(e.key,e.index),e).second)return finish(Status::Refused,"duplicate saved vertex");
    const int x=(e.key/Side)*Side+int(e.index/Grid),y=(e.key%Side)*Side+int(e.index%Grid);
    if(tileX<0){tileX=x/8;tileY=y/8;}
-   if(x/8!=tileX||y/8!=tileY)return finish(Status::Refused,"replay tile spans too far");
+   if(!pair&&(x/8!=tileX||y/8!=tileY))return finish(Status::Refused,"replay tile spans too far");
    coordinates[{x,y}]=true;
   }
   std::map<int,bool> checked;
@@ -362,6 +380,7 @@ public:
   std::map<int,bool> used;for(auto&e:s)used[e.key]=true;
   for(auto it=views.begin();it!=views.end();)it=used.count(it->first)?std::next(it):views.erase(it);
   describe(s,views,r);
+  if(pair&&r.max[2]-r.min[2]>12.f)return finish(Status::Refused,"paired restore vertical span");
   const auto status=commit(io,views,s,r,refresh);
   return finish(status,status==Status::Ok?"restored":status==Status::RefreshRefused?"replay native preflight refused":status==Status::Failed?"replay write failed, restored":status==Status::Conflict?"replay conflict":"replay locked");
  }

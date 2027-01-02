@@ -2,7 +2,7 @@
 -- All entities are spawned through the already available Mercenaries backend.
 -- No new native physics calls; original terrain profile and legacy buildings unchanged.
 -- ARCHITECT_ALPHA18_BRIDGE_V1
--- ARCHITECT_ALPHA18_REV6
+-- ARCHITECT_ALPHA18_REV7
 do
 local A=assert(Architect,"Architect backend absent")
 local B={rows={},undo={},redo={},session=0,lastTick=-1,quiet=0,seen=0,active=false,
@@ -504,27 +504,121 @@ function B:cancelEdit(epoch)
  self.undo={};self.redo={};self.moving=nil;self.anchor=nil;self.ghostKey=nil
  log("SESSION rollback epoch="..epoch);return true
 end
+-- Only the existing modelok set is exposed; a catalog is not a new physics whitelist.
+local categories={"All","Houses","Barrels","Chests","Furniture","Interior","Fences","Wells","Farm","Yard","Garden","Paths","Trees","Other","Favorites","Recent"}
+local function category(i)
+ local c=A.catalog[i];local n=(c[1].." "..c[2]):lower()
+ if c[6]=="building12" or c[6]=="home" or c[6]=="empty" or c[4]=="Estate Houses" or c[4]=="Estate Utility" then return 2 end
+ if n:find("barrel",1,true) or n:find("cask",1,true) then return 3 end
+ if n:find("chest",1,true) or n:find("trunk",1,true) then return 4 end
+ for k=5,13 do if c[4]==categories[k] then return k end end
+ return 14
+end
 local function catalog()
  local out={}
  for i,c in ipairs(A.catalog) do if modelok(i) then out[#out+1]=i end end
  return out
 end
-function B:search()
+local function ref(i) return tostring(i)..":"..signature(i) end
+local function unref(token)
+ local i,h=token:match("^(%d+):(%d+)$");i=tonumber(i)
+ if not i or not modelok(i) or signature(i)~=tonumber(h) then return nil end
+ return i
+end
+local function listEncode(list)
+ local out={};for _,i in ipairs(list) do out[#out+1]=ref(i) end;return table.concat(out,",")
+end
+local function listDecode(raw,max)
+ local out,seen={},{}
+ if raw=="" then return out end
+ if raw:sub(1,1)=="," or raw:sub(-1)=="," or raw:find(",,",1,true) then return nil end
+ for token in raw:gmatch("[^,]+") do
+  local i=unref(token);if not i or seen[i] or #out>=max then return nil end
+  seen[i]=true;out[#out+1]=i
+ end
+ return out
+end
+local function contains(list,i) for _,v in ipairs(list) do if v==i then return true end end return false end
+function B:catalogLoad()
+ if self.catalogMap==self.map then return end
+ self.catalogMap=self.map;self.catTag=self.tag.."_catalog_v1";self.catDirty=false;self.catTick=nil
+ self.favorites={};self.recent={};self.positions={};self.cat=1;self.query="";self.cursor=1;self.lastIndex=nil
+ local ok,raw=getstore(self.catTag);self.catDisk=raw;self.catWritable=ok
+ if not ok or raw=="AT18SC1" then return end
+ if #raw>8192 then self.catWritable=false;return end
+ local c,selected,fav,rec,positions=raw:match("^AT18CAT1;(%d+);([^;]*);([^;]*);([^;]*);([^;]*)$")
+ c=tonumber(c)
+ local f=fav and listDecode(fav,64);local r=rec and listDecode(rec,20)
+ local last=selected and selected~="" and unref(selected) or nil
+ local posmap={}
+ if positions then
+  for token in positions:gmatch("[^,]+") do
+   local k,v=token:match("^(%d+)=(.+)$");k=tonumber(k);v=v and unref(v)
+   if not k or k<1 or k>#categories or not v or posmap[k] then positions=nil;break end
+   posmap[k]=v
+  end
+ end
+ if not c or c<1 or c>#categories or not f or not r or not positions or (selected~="" and not last) then
+  self.catWritable=false;log("CATALOG preferences invalid or catalog changed; left intact");return
+ end
+ self.cat=c;self.lastIndex=last;self.favorites=f;self.recent=r;self.positions=posmap
+end
+function B:catalogSave()
+ if not self.catDirty or not self.catWritable or self.catalogMap~=A:level() or self.legacyRecords~=A.records then return end
+ local positions={}
+ for k=1,#categories do local i=self.positions[k];if i then positions[#positions+1]=k.."="..ref(i) end end
+ local raw=table.concat({"AT18CAT1",self.cat,self.lastIndex and ref(self.lastIndex) or "",listEncode(self.favorites),listEncode(self.recent),table.concat(positions,",")},";")
+ local ok,old=getstore(self.catTag)
+ if not ok or old~=self.catDisk then self.catWritable=false;log("CATALOG preferences changed externally; left intact");return end
+ if raw~=old and not putstore(self.catTag,raw) then
+  self.catWritable=false;log("CATALOG preferences save refused; scene unaffected");return
+ end
+ self.catDisk=raw;self.catDirty=false
+end
+function B:remember()
+ local i=self.matches and self.matches[self.cursor]
+ if i and self.query=="" then self.positions[self.cat]=i end
+ self.catDirty=true
+end
+function B:search(preferred)
  self.matches={}
- for _,i in ipairs(self.catalog) do local c=A.catalog[i]
-  if (c[1].." "..c[4].." "..c[2]):lower():find(self.query,1,true) then self.matches[#self.matches+1]=i end
+ local candidates=self.cat==15 and self.favorites or self.cat==16 and self.recent or self.catalog
+ local query=self.query:lower()
+ for _,i in ipairs(candidates) do local info=self.catalogInfo[i]
+  if info and (self.cat==1 or self.cat>=15 or self.cat==info.cat) and
+    info.search:find(query,1,true) then self.matches[#self.matches+1]=i end
  end
  self.cursor=math.max(1,math.min(self.cursor,#self.matches))
+ if preferred then for j,i in ipairs(self.matches) do if i==preferred then self.cursor=j;break end end end
+end
+function B:changeCategory(arg)
+ self:remember()
+ self.cat=arg>=101 and math.max(1,math.min(#categories,arg-100)) or (self.cat-1+(arg<0 and -1 or 1))%#categories+1
+ self.cursor=1;self:search(self.positions[self.cat]);self:remember()
+end
+function B:favorite()
+ local i=self.matches[self.cursor];if not i then return false end
+ for j,v in ipairs(self.favorites) do if v==i then table.remove(self.favorites,j);self:search(i);self:remember();return true end end
+ if #self.favorites>=64 then log("Favorites limit 64");return false end
+ table.insert(self.favorites,1,i);self:search(i);self:remember();return true
+end
+function B:recentChoice(i)
+ for j,v in ipairs(self.recent) do if v==i then table.remove(self.recent,j);break end end
+ table.insert(self.recent,1,i);if #self.recent>20 then table.remove(self.recent) end
+ self:remember()
 end
 function B:select(i)
  if not modelok(i) then return false end
- self.shown=nil;self.previewKey=nil;self.lastIndex=i;self.index=i;self.yaw=0;self.offset=0;self.anchor=nil;self.moving=nil;self.line=false;self.ghostKey=nil
+ if self.lastIndex~=i then self.catDirty=true end
+ self.shown=nil;self.previewKey=nil;self.lastIndex=i;self.index=i;self.yaw=0;self.offset=0;self.anchor=nil;self.moving=nil;self.line=false
  log("SELECT "..i.." "..A.catalog[i][1]);return true
 end
 function B:step(d)
  for j,i in ipairs(self.catalog) do if i==self.index then return self:select(self.catalog[(j-1+d)%#self.catalog+1]) end end
 end
 function B:stop()
+ if self.active then self:catalogSave() end
+ self.catalogOpen=false;self.browseShown=nil;self.previewBuildTick=nil;self.failedGhost=nil;self.previewReason=0
  self.waitRemoval=nil;self.cancelJob=nil;self.pendingAck=nil;self.shown=nil;self.aimUid=0;self.previewState=0
  local wasActive=self.active
  if self.active then
@@ -535,19 +629,21 @@ function B:stop()
   self.spec=nil;self.ghostKey=nil;self.anchor=nil;self.moving=nil;self.line=false
   log("Editor closed")
  end
- if wasActive then set("preview",0);set("aim_uid",0);set("ready",0) end
+ if wasActive then set("preview",0);set("preview_reason",0);set("aim_uid",0);set("ready",0) end
 end
 function B:start(epoch)
  if not self.loaded or self.locked or not player or not mercenaries or mercenaries.ActivePlacement or mercenaries.WallBuildActive or (mercenaries.BL and mercenaries.BL.placing) then return false end
  self.catalog=catalog();if #self.catalog==0 then return false end
+ self.catalogInfo={}
+ for _,i in ipairs(self.catalog) do local c=A.catalog[i];self.catalogInfo[i]={cat=category(i),search=(c[1].." "..c[4].." "..c[2]):lower()} end
  local resume=epoch and epoch>0 and epoch==self.editEpoch
- if not resume then self.query="";self.cursor=1 end;self:search()
+ self:catalogLoad();self:search(self.query=="" and self.positions[self.cat] or nil)
  local preferred
  for _,i in ipairs(self.catalog) do if A.catalog[i][6]=="building12" and A.catalog[i][1]=="house_1s_2r_a" then preferred=i;break end end
  self:select(modelok(self.lastIndex or 0) and self.lastIndex or preferred or self.catalog[1])
  if resume then self.yaw=self.savedYaw or 0;self.offset=self.savedOffset or 0;self.line=self.savedLine or false end
- self.hiddenGhost=false;self.active=true;A.nativeActive=true
- self.shown=nil;self.ghostKey=nil;self.previewKey=nil;self.aimUid=0;self.previewState=0;set("preview",0);set("aim_uid",0)
+ self.hiddenGhost=false;self.active=true;A.nativeActive=true;self.previewBuildTick=nil;self.browseShown=nil;self.previewReason=0
+ self.shown=nil;self.ghostKey=nil;self.previewKey=nil;self.aimUid=0;self.previewState=0;set("preview",0);set("aim_uid",0);set("preview_reason",0);set("preview_cpu_ms",-1);set("preview_build_serial",self.buildSerial or 0)
  A:installInputGuard()
  self.spec={parts={},info={already="Architect18",cancelled="",raised="",aim="",blocked="",limit=""},atMax=function() return false end,
    confirm=function() end,onCancel=function() B:stop() end}
@@ -679,32 +775,58 @@ local function previewParts(poses)
  end
  return list,transforms
 end
-function B:preview(p,panel)
- if not self.active or not A:isBuilding() then return false end
- local m=mercenaries;local poses=not panel and self:poses(p) or {}
- if #poses==0 then
-  m.PlacePos=nil;m.PlaceValid=false;m:GhostSetValid(false)
-  for _,g in ipairs(m.GhostParts or {}) do if g.ent then pcall(g.ent.DrawSlot,g.ent,0,0) end end
-  self.shown=nil;return false
- end
+function B:hidePreview()
+ local m=mercenaries
+ self.shown=nil;self.browseShown=nil
+ m.PlacePos=nil;m.PlaceValid=false;pcall(m.GhostSetValid,m,false)
+ for _,g in ipairs(m.GhostParts or {}) do if g.ent then pcall(g.ent.DrawSlot,g.ent,0,0) end end
+ self.shown=nil;self.browseShown=nil
+end
+-- Browsing is display-only: do not change the selected placement index, offsets,
+-- line anchors, owned rows, or placement-valid flag. Same proven ghost backend.
+function B:preview(p,panel,browse,tick)
+ if not self.active or not A:isBuilding() then return false,0 end
+ local m=mercenaries;local index=browse or self.index
+ local c=A.catalog[index]
+ local poses=not panel and p and c and (browse and {{i=index,x=p.x,y=p.y,z=p.z+(c[3] or 0),a=0}} or self:poses(p)) or {}
+ if #poses==0 then self:hidePreview();return false,panel and 0 or (p and 2 or 1) end
  local parts,transforms=previewParts(poses)
- local key=tostring(self.index)..":"..#parts
- if self.ghostKey~=key or #(m.GhostParts or {})~=#parts then
-  self.spec.parts=parts;m.PlaceValid=false;m._ghostValid=nil
-  m:GhostBuild(parts);self.ghostKey=key
+ local key=tostring(index)..":"..#parts
+ if tick and self.failedGhost==key and self.failedTick and tick>=self.failedTick and tick-self.failedTick<20 then
+  self:hidePreview();return false,self.failedReason or 3
  end
- m.PlacePos=p;m.PlaceAngle=self.yaw;m.PlaceValid=true
- -- The existing single-model path uses GhostMove to activate/update the
- -- ghost. Then place every part explicitly at the same assembly transform.
- if m.GhostMove then pcall(m.GhostMove,m,p,self.yaw,(A.catalog[self.index][3] or 0)+self.offset) end
- if not self.shown then m._ghostValid=nil end
+ if self.ghostKey~=key or #(m.GhostParts or {})~=#parts then
+  -- Latest highlight wins; never build a series of intermediate heavy models.
+  if browse and tick and self.previewBuildTick and tick>=self.previewBuildTick and tick-self.previewBuildTick<3 then
+   self:hidePreview();return false,5
+  end
+  self.spec.parts=parts;m.PlaceValid=false;m._ghostValid=nil
+  self.previewBuildTick=tick;self.shown=nil;self.browseShown=nil
+  local clock=os and os.clock
+  local clockOk,begin=pcall(clock);if not clockOk then begin=nil end
+  local built,err=pcall(m.GhostBuild,m,parts)
+  if not built or err==false then self.failedGhost=key;self.failedTick=tick;self.failedReason=4;self.ghostKey=nil;self:hidePreview();log("PREVIEW build exception: "..tostring(err));return false,4 end
+  self.ghostKey=key
+  local clockEnd,ended=pcall(clock)
+  local ms=begin and clockEnd and math.floor(math.max(0,ended-begin)*1000+.5) or -1
+  self.buildSerial=(self.buildSerial or 0)%16000000+1
+  set("preview_cpu_ms",math.min(16000000,ms));set("preview_build_serial",self.buildSerial)
+  log("PREVIEW build model="..index.." parts="..#parts.." browse="..(browse and 1 or 0).." cpu_ms="..ms)
+ end
+ local yaw=browse and 0 or self.yaw;local offset=browse and 0 or self.offset
+ m.PlacePos=p;m.PlaceAngle=yaw;m.PlaceValid=true
+ if m.GhostMove then pcall(m.GhostMove,m,p,yaw,(c[3] or 0)+offset) end
+ if not self.shown and not self.browseShown then m._ghostValid=nil end
  m:GhostSetValid(true)
  for j,t in ipairs(transforms) do
   local g=m.GhostParts and m.GhostParts[j]
-  if not(g and g.ent) or System.GetEntity(g.ent.id)~=g.ent then self.ghostKey=nil;self.shown=nil;m.PlaceValid=false;return false end
+  if not(g and g.ent) or System.GetEntity(g.ent.id)~=g.ent then self.ghostKey=nil;self.failedGhost=key;self.failedTick=tick;self.failedReason=3;self:hidePreview();return false,3 end
   g.ent:DrawSlot(0,1);g.ent:SetPos(t.p);g.ent:SetAngles(t.a)
  end
- self.shown=poses;return true
+ self.failedGhost=nil
+ if browse then self.shown=nil;self.browseShown=poses;m.PlaceValid=false;m.PlacePos=nil
+ else self.shown=poses;self.browseShown=nil end
+ return true,0
 end
 local function samePreview(a,b)
  if not a or #a~=#b or #b==0 then return false end
@@ -735,15 +857,26 @@ end
 function B:command(w)
  self.receipt=0
  local op,arg=w.op,w.arg or 0
- if op>=13 and op<=17 then
-  if w.panel~=1 then return false end
+ if (op>=13 and op<=17) or (op>=22 and op<=24) then
+  if w.panel~=1 or (w.catalog~=nil and w.catalog~=1) then return false end
   if op==13 and arg>=32 and arg<=126 and #self.query<40 then self.query=self.query..string.char(arg);self.cursor=1;self:search()
   elseif op==14 then self.query=self.query:sub(1,-2);self.cursor=1;self:search()
-  elseif op==15 then self.query="";self.cursor=1;self:search()
-  elseif op==16 then return self.matches[arg>0 and (math.floor((self.cursor-1)/8)*8+arg) or self.cursor] and self:select(self.matches[arg>0 and (math.floor((self.cursor-1)/8)*8+arg) or self.cursor]) or false
-  elseif op==17 then self.cursor=math.max(1,math.min(#self.matches,self.cursor+(arg<0 and -1 or 1))) end
-  return true
+  elseif op==15 then self.query="";self.cursor=1;self:search(self.positions[self.cat])
+  elseif op==16 then
+   local i=self.matches[self.cursor];if not i or not self:select(i) then return false end
+   self:recentChoice(i);self:catalogSave();return true
+  elseif op==17 then self.cursor=math.max(1,math.min(#self.matches,self.cursor+math.max(-24,math.min(24,arg))))
+  elseif op==22 then self:changeCategory(arg)
+  elseif op==23 then return self:favorite()
+  elseif op==24 then
+   local j=math.floor((self.cursor-1)/8)*8+arg
+   if arg<1 or arg>8 or not self.matches[j] then return false end
+   self.cursor=j
+  end
+  self:remember();return true
  end
+ -- No scene command may be triggered by a catalog click or stale browse target.
+ if w.catalog==1 then log("Catalog open: choose model first");return false end
  if op==20 then return self:cancelEdit(w.epoch) end
  -- Selection/rotation/grid/history are safe while pointer is over toolbar.
  if w.panel==1 and (op==1 or op==8 or op==9 or op==18 or op==19 or op==21) then return false end
@@ -786,7 +919,7 @@ function B:poll()
   for _,r in ipairs(self.rows) do for id,e in pairs(r.owned or {}) do
    if System.GetEntity(id)==e then pcall(System.RemoveEntity,id);if System.GetEntity(id)==e then lingering=true end end
   end end
-  self.retiring={};self.rows={};self.undo={};self.redo={};self.grassRows={};self.grassDirty=true;self.grassApplied=false;self.loaded=false;self.locked=lingering;self.disk=nil;self.session=0;self.editEpoch=nil;self.sessionRows=nil;self.sessionGrass=nil;self.lastTick=-1
+  self.retiring={};self.rows={};self.undo={};self.redo={};self.grassRows={};self.grassDirty=true;self.grassApplied=false;self.loaded=false;self.catalogMap=nil;self.locked=lingering;self.disk=nil;self.session=0;self.editEpoch=nil;self.sessionRows=nil;self.sessionGrass=nil;self.lastTick=-1
  end
  -- Old Architect restore is preserved, new scene is separate. Retry only
  -- until old map is ready; malformed/failed scene locks until reload.
@@ -815,7 +948,13 @@ function B:poll()
   if a.seq~=w.seq or a.tries>=6 then self:stop();return end
   if not self:ack(a.seq,a.result,a.reason,a.receipt) then return end
  end
+ local wasCatalog=self.catalogOpen
  self.panel=w.panel==1;self.catalogOpen=w.catalog==1;self.grassMode=w.grass==1;self.action=w.action or 0
+ if wasCatalog and not self.catalogOpen then self:catalogSave();self:hidePreview();self.previewKey=nil end
+ if self.catDirty and self.catalogOpen then
+  self.catTick=self.catTick or w.tick
+  if w.tick<self.catTick or w.tick-self.catTick>=30 then self:catalogSave();self.catTick=w.tick end
+ else self.catTick=nil end
  if self.waitRemoval then
   if next(self.retiring) then return end
   if self.waitRemoval==w.seq then self:ack(self.waitRemoval,self.locked and -1 or 1,self.locked and 8 or 0,self.receipt) end
@@ -844,6 +983,10 @@ function B:poll()
    elseif detail:find("SAVE",1,true) or detail:find("save",1,true) or detail:find("profile",1,true) then reason=3
    elseif detail:find("Target changed",1,true) or detail:find("Aim at",1,true) then reason=4
    elseif detail:find("limit",1,true) or detail:find("budget",1,true) or detail:find("capacity",1,true) then reason=5
+   elseif detail:find("Line: select fence",1,true) then reason=10
+   elseif detail:find("Preview not ready",1,true) then reason=11
+   elseif detail:find("Too close to player",1,true) then reason=12
+   elseif detail:find("Catalog open",1,true) then reason=13
    elseif w.valid~=1 and (w.op==1 or w.op==8 or w.op==9 or w.op==18 or w.op==19) then reason=2
    else reason=9 end
   end
@@ -852,7 +995,8 @@ function B:poll()
   self:ack(self.seen,ok and res and 1 or -1,reason,self.receipt or 0)
   if self.locked or self.pendingAck then return end
  end
- local hide=self.panel or self.grassMode or self.action>0
+ local browse=self.catalogOpen and self.matches[self.cursor] or nil
+ local hide=(self.panel and not self.catalogOpen) or self.grassMode or (self.action>0 and not self.catalogOpen) or (self.catalogOpen and not browse)
  local uid=0
  if not self.panel and (self.action==1 or self.action==2 or self.action==4) then
   local r=self:aim(w);uid=r and r.uid or 0;self.aimName=r and A.catalog[r.i][1] or nil
@@ -861,17 +1005,19 @@ function B:poll()
  if hide and self.hiddenGhost then return end
  self.hiddenGhost=hide
  local anchor=self.anchor
- local key=table.concat({hide and 1 or 0,w.valid,math.floor(w.x/20),math.floor(w.y/20),math.floor(w.z/20),self.index,self.grid,self.yaw,self.offset,self.line and 1 or 0,anchor and anchor.x or 0,anchor and anchor.y or 0},":")
- if key==self.previewKey and self.previewTick and w.tick>=self.previewTick and w.tick-self.previewTick<4 then return end
+ local key=table.concat({hide and 1 or 0,w.valid,math.floor(w.x/20),math.floor(w.y/20),math.floor(w.z/20),browse or self.index,self.catalogOpen and 1 or 0,self.grid,self.yaw,self.offset,self.line and 1 or 0,anchor and anchor.x or 0,anchor and anchor.y or 0},":")
+ if key==self.previewKey and self.previewReason~=5 and self.previewTick and w.tick>=self.previewTick and w.tick-self.previewTick<4 then return end
  self.previewKey=key;self.previewTick=w.tick
- local ok,shown=pcall(self.preview,self,not hide and self:target(w) or nil,hide)
- local state=hide and 0 or (ok and shown and 1 or -1)
- if state~=self.previewState then self.previewState=state;log("PREVIEW state="..state) end
- set("preview",state)
+ local ok,shown,reason=pcall(function() return self:preview(not hide and self:target(w) or nil,hide,browse,w.tick) end)
+ local state=hide and 0 or (ok and shown and (browse and 2 or 1) or -1)
+ reason=ok and (reason or 0) or 4
  if not ok then
-  -- Keep the editor alive but never permit a blind placement.
-  self.shown=nil;self.ghostKey=nil;log("PREVIEW failed: "..tostring(shown))
+  self.shown=nil;self.browseShown=nil;self.ghostKey=nil;pcall(self.hidePreview,self);log("PREVIEW failed: "..tostring(shown))
  end
+ if state~=self.previewState or reason~=self.previewReason then
+  self.previewState=state;self.previewReason=reason;log("PREVIEW state="..state.." reason="..reason)
+ end
+ set("preview_reason",reason);set("preview",state)
 end
 function B:draw()
  if not self.active or not A:isBuilding() then return end
@@ -887,11 +1033,25 @@ function B:draw()
   return
  end
  if self.catalogOpen then
-  row(3,"Search: "..self.query.." | Up/Down / Enter | Tab",true)
+  System.DrawText(32,86,"< Category",2,1,.88,.45,1)
+  System.DrawText(180,86,categories[self.cat],2,1,.88,.45,1)
+  System.DrawText(340,86,"Category >",2,1,.88,.45,1)
+  System.DrawText(32,110,"All",2,.8,.9,1,1)
+  System.DrawText(120,110,"Houses",2,.8,.9,1,1)
+  System.DrawText(220,110,"Barrels",2,.8,.9,1,1)
+  System.DrawText(320,110,"Chests",2,.8,.9,1,1)
+  System.DrawText(410,110,"Fav",2,.8,.9,1,1)
+  System.DrawText(510,110,"Recent",2,.8,.9,1,1)
+  row(3,"Search: "..self.query.."  |  Del = clear",true)
   local first=math.floor((self.cursor-1)/8)*8+1
-  for j=first,math.min(first+7,#self.matches) do local k=self.matches[j];local v=A.catalog[k];row(4+j-first,(j==self.cursor and "> " or "  ")..k.." "..v[1].." | "..v[4],j==self.cursor) end
+  for j=first,math.min(first+7,#self.matches) do local k=self.matches[j];local v=A.catalog[k]
+   row(4+j-first,(j==self.cursor and "> " or "  ")..(contains(self.favorites,k) and "* " or "  ")..v[1]:sub(1,38).." | "..v[4],j==self.cursor)
+  end
   if #self.matches==0 then row(4,"No entries") end
-  row(12,string.format("%d/%d matching",#self.matches>0 and self.cursor or 0,#self.matches))
+  row(12,string.format("%d/%d   |   Wheel / Up / Down    PgUp/PgDn",#self.matches>0 and self.cursor or 0,#self.matches))
+  System.DrawText(32,374,"[ Choose / Enter ]",2,1,.88,.45,1)
+  System.DrawText(310,374,"[ Toggle favorite ]",2,1,.88,.45,1)
+  row(14,self.previewState==2 and "Preview on right - Tab to close" or self.previewReason==5 and "Loading latest preview..." or "Aim camera at ground on right (hold RMB)",false)
  end
 end
 -- Route only Alpha18 input. Keep the existing builder's legacy hotkeys
@@ -910,7 +1070,7 @@ function A:OnGameplayStarted(...)
  local lingering=false
  for _,r in ipairs(B.rows) do for id,e in pairs(r.owned or {}) do if System.GetEntity(id)==e then pcall(System.RemoveEntity,id);if System.GetEntity(id)==e then lingering=true end end end end
  -- Never remove reused IDs from a prior world.
- B.retiring={};B.rows={};B.undo={};B.redo={};B.grassRows={};B.grassDirty=true;B.grassApplied=false;B.loaded=false;B.locked=lingering;B.disk=nil;B.session=0;B.editEpoch=nil;B.sessionRows=nil;B.sessionGrass=nil;B.lastTick=-1;B.quiet=0
+ B.retiring={};B.rows={};B.undo={};B.redo={};B.grassRows={};B.grassDirty=true;B.grassApplied=false;B.loaded=false;B.catalogMap=nil;B.locked=lingering;B.disk=nil;B.session=0;B.editEpoch=nil;B.sessionRows=nil;B.sessionGrass=nil;B.lastTick=-1;B.quiet=0
  return oldGameplay(self,...)
 end
 -- Ensure registration uses overridden method (existing listener uses method name).

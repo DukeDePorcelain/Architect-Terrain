@@ -1,13 +1,13 @@
 param([string]$GameBin = 'D:\Kingdom Come Deliverance II\Bin\Win64MasterMasterSteamPGO')
 $ErrorActionPreference = 'Stop'
 if (Get-Process -Name 'KingdomCome','KingdomComeDeliverance2' -ErrorAction SilentlyContinue) { throw 'Close KCD2 first.' }
-$backups = @(Get-ChildItem -LiteralPath $GameBin -Directory -Filter 'ArchitectAlpha18Rev6-backup.*' | Sort-Object Name -Descending)
-$previous = @($backups | ForEach-Object { Join-Path $_.FullName 'ArchitectTerrainAlpha18Rev5.asi.disabled' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
-if ($previous.Count -ne 1) { throw 'No Rev5 backup found; nothing changed.' }
-$alpha18 = Join-Path $GameBin 'ArchitectTerrainAlpha18Rev6.asi'
-$old = Join-Path $GameBin 'ArchitectTerrainAlpha18Rev5.asi'
+$backups = @(Get-ChildItem -LiteralPath $GameBin -Directory -Filter 'ArchitectAlpha18Rev7-backup.*' | Sort-Object Name -Descending)
+$previous = @($backups | ForEach-Object { Join-Path $_.FullName 'ArchitectTerrainAlpha18Rev6.asi.disabled' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
+if ($previous.Count -ne 1) { throw 'No Rev6 backup found; nothing changed.' }
+$alpha18 = Join-Path $GameBin 'ArchitectTerrainAlpha18Rev7.asi'
+$old = Join-Path $GameBin 'ArchitectTerrainAlpha18Rev6.asi'
 if (Test-Path -LiteralPath $old) { throw 'Alpha18 already exists; inspect ASIs first.' }
-$other = @(Get-ChildItem -LiteralPath $GameBin -File -Filter 'ArchitectTerrain*.asi' | Where-Object { $_.Name -notin @('ArchitectTerrain.asi','ArchitectTerrainAlpha18Rev6.asi') })
+$other = @(Get-ChildItem -LiteralPath $GameBin -File -Filter 'ArchitectTerrain*.asi' | Where-Object { $_.Name -notin @('ArchitectTerrain.asi','ArchitectTerrainAlpha18Rev7.asi') })
 if ($other.Count -gt 0) { throw 'Other terrain experimental ASI active; inspect game folder before rollback.' }
 $folder=Split-Path -Parent $previous[0]
 $metaPath=Join-Path $folder 'builder-install.json'
@@ -18,7 +18,7 @@ if ($meta.destination -ne $expectedPak -or !(Test-Path -LiteralPath $expectedPak
 $pakBackup=Join-Path $folder 'architect.pak.original'
 if ($meta.original -and !(Test-Path -LiteralPath $pakBackup)) {throw 'Original Builder PAK backup missing.'}
 $stamp = [guid]::NewGuid().ToString('N')
-$staged = Join-Path $GameBin ("ArchitectTerrainAlpha18Rev5.rollback." + $stamp)
+$staged = Join-Path $GameBin ("ArchitectTerrainAlpha18Rev6.rollback." + $stamp)
 $disabled = $alpha18 + '.disabled.' + $stamp
 try {
   Copy-Item -LiteralPath $previous[0] -Destination $staged
@@ -28,9 +28,9 @@ try {
   if ($meta.original) {
     $pakStage=$expectedPak+'.rollback.'+$stamp
     Copy-Item -LiteralPath $pakBackup -Destination $pakStage
-    [IO.File]::Replace($pakStage,$expectedPak,(Join-Path $folder ("architect.alpha18rev6."+ $stamp +".pak.disabled")))
+    [IO.File]::Replace($pakStage,$expectedPak,(Join-Path $folder ("architect.alpha18rev7."+ $stamp +".pak.disabled")))
   } else {
-    Move-Item -LiteralPath $expectedPak -Destination (Join-Path $folder ("architect.alpha18rev6."+ $stamp +".pak.disabled"))
+    Move-Item -LiteralPath $expectedPak -Destination (Join-Path $folder ("architect.alpha18rev7."+ $stamp +".pak.disabled"))
     # New empty manifest/cfg are safe to leave; PAK removed.
   }
 } catch {
@@ -61,4 +61,4 @@ if ((Test-Path -LiteralPath $grassBackup -PathType Leaf) -and !(Test-Path -Liter
     Write-Warning 'Grass rollback hash mismatch; old Grass not restored.'
   } else { Move-Item -LiteralPath $grassStage -Destination $grass }
 }
-Write-Host 'Alpha18 Rev5 restored. Profiles unchanged.' -ForegroundColor Green
+Write-Host 'Alpha18 Rev6 restored. Profiles unchanged.' -ForegroundColor Green

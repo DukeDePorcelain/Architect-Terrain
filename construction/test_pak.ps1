@@ -14,7 +14,7 @@ try {
  try {
    $r=[IO.StreamReader]::new($zip.GetEntry('Scripts/mods/architect.lua').Open())
    try {$s=$r.ReadToEnd()}finally{$r.Dispose()}
-   if ([regex]::Matches($s,'ARCHITECT_ALPHA18_BRIDGE_V1').Count -ne 1 -or !$s.Contains('1.4 Estate loaded:') -or !$s.Contains('function B:grassPoll()') -or !$s.Contains('local function checksum(epoch,serial,rev,total,offset,rows)') -or !$s.Contains('-- ARCHITECT_ALPHA18_REV6') -or !$s.Contains('function B:record(t)')){throw 'Wrong staged script'}
+   if ([regex]::Matches($s,'ARCHITECT_ALPHA18_BRIDGE_V1').Count -ne 1 -or !$s.Contains('1.4 Estate loaded:') -or !$s.Contains('function B:grassPoll()') -or !$s.Contains('local function checksum(epoch,serial,rev,total,offset,rows)') -or !$s.Contains('-- ARCHITECT_ALPHA18_REV7') -or !$s.Contains('function B:record(t)')){throw 'Wrong staged script'}
    if (!$zip.GetEntry('Scripts/Entities/ArchitectDraw.lua')){throw 'HUD missing'}
  }finally{$zip.Dispose()}
  Write-Host 'PASS: fresh PAK, current PAK staging, no duplicate bridge, original unchanged'

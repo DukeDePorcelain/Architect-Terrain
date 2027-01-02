@@ -69,7 +69,7 @@ static Queue queue;
 static Book tickets;
 static uint64_t lastTick=0,windowStart=0,lastWait=0;
 static unsigned windowCalls=0;
-static bool accelerate=false,allowAcceleration=true;
+static bool accelerate=false,allowAcceleration=false;
 static std::atomic<bool> pending{false},journalActive{false};
 static std::atomic<unsigned> pendingCells{0};
 struct Counters {
@@ -376,7 +376,7 @@ static bool install(FILE*f,uintptr_t b){
  maskSupported=installed&&mask_anchors(b);
  fprintf(f,"GRASS mask scale/asset anchors=%s (only decoded allowlisted instances)\n",maskSupported?"PASS":"FAIL");
  fprintf(f,"MERGED stream hook=%s (local native unload + pre-publication Z correction)\n",installed?"PASS":"FAIL");
- fprintf(f,"MERGED Rev5 render-job fence=%s (disabled by default; opt-in only; slow wait disables acceleration)\n",accelerate?"PASS":"disabled");
+ fprintf(f,"MERGED Rev7 render-job fence=%s (disabled; no experimental opt-in)\n",accelerate?"PASS":"disabled");
  return installed;
 }
 // The caller is the verified main render return site. No worker job is
@@ -404,13 +404,9 @@ static void tick(uintptr_t cv){
   std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);if(!lock)return;
   if(!same(world,live)){reset_locked();return;}
   counts.expired+=queue.expire(now);sync_pending();
-  auto all=queue.due(now);
-  if(all.empty())return;
-  // Fair bounded scan on a large initial world snapshot.
-  auto pos=all.upper_bound(scanCursor);
-  for(size_t i=0;i<std::min<size_t>(48,all.size());++i){
-   if(pos==all.end())pos=all.begin();scanCursor=pos->first;due.insert(*pos++);
-  }
+  // Preserve the verified fair 48-cell cap without the full due-map copy.
+  due=queue.due_bounded(now,scanCursor,48);
+  if(due.empty())return;
  }
  if(!get(cv+0x770,merged)||merged<=0||!get(base+ManagerGlobal,mgr)||!mgr||
     !get(mgr,vt)||vt!=base+ManagerVT||!manager_idle(mgr)){++counts.managerBusy;return;}

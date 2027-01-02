@@ -55,7 +55,11 @@ mercenaries={CampHouseWallCollider="crate",HandlePlacementAction=function()end,
   if failSpawn then return nil end
   local e=newEntity();e.pos=p;e.a=z;ids[#ids+1]=e.id;return e
  end,
- GhostBuild=function(self,parts) self.GhostParts={};for i=1,#parts do self.GhostParts[i]={ent=newEntity()} end end,
+ GhostBuild=function(self,parts)
+  self.ghostBuilds=(self.ghostBuilds or 0)+1
+  for _,g in ipairs(self.GhostParts or {}) do if g.ent then entities[g.ent.id]=nil end end
+  self.GhostParts={};for i=1,#parts do self.GhostParts[i]={ent=newEntity()} end
+ end,
  GhostSetValid=function(self,v) self.valid=v end,
  GhostMove=function(self,p,a,z) self.ghostMoves=(self.ghostMoves or 0)+1 end,
  EndPlacement=function(self) self.ActivePlacement=nil;for _,g in ipairs(self.GhostParts or {}) do entities[g.ent.id]=nil end;self.GhostParts={} end,
@@ -257,6 +261,53 @@ for i=32,55 do vars.at18_tick=i;B:poll();if vars.at18_ack==1 then break end end
 check(vars.at18_ack==1 and vars.at18_result==1 and rows()==5 and not B.cancelJob)
 vars.at18_op=10;vars.at18_seq=2;vars.at18_tick=58;B:poll()
 check(vars.at18_ack==2 and vars.at18_result==-1 and vars.at18_reason==1)
+-- Rev7: catalog browsing is display-only, can be scrolled/paged while open.
+-- Run through the actual Lua timer/CVar dispatcher, not only direct helpers.
+local function browseTick(t,op,arg)
+ vars.at18_tick=t
+ if op then vars.at18_seq=vars.at18_seq+1;vars.at18_op=op;vars.at18_arg=arg or 0 else vars.at18_op=0 end
+ B:poll()
+end
+local selectedBefore=B.index;local ownedBefore=rows();local sceneBeforeCatalog=store[B.tag]
+vars.at18_catalog=1;vars.at18_panel=1;vars.at18_valid=1;vars.at18_x=180000;vars.at18_y=180000;vars.at18_z=20000
+B.query="";B.cat=1;B.cursor=1;B:search();local fullCount=#B.matches
+check(fullCount==#B.catalog and fullCount>100)
+browseTick(59,22,103);check(B.cat==3 and #B.matches>1 and B.index==selectedBefore)
+browseTick(60,17,2);browseTick(61,17,1)
+local finalBarrel=B.matches[B.cursor];check(finalBarrel~=nil)
+browseTick(63);check(vars.at18_preview==2 and B.browseShown[1].i==finalBarrel and not B.shown and not mercenaries.PlaceValid)
+check(B.index==selectedBefore and rows()==ownedBefore and store[B.tag]==sceneBeforeCatalog)
+browseTick(64,23);check(#B.favorites==1 and B.favorites[1]==finalBarrel)
+browseTick(65,22,104);check(B.cat==4 and #B.matches>0)
+browseTick(66,13,string.byte("c"));check(B.query=="c" and #B.matches>0)
+browseTick(67,15);check(B.query=="")
+browseTick(68,22,115);check(B.matches[1]==finalBarrel and #B.matches==1)
+browseTick(69,1);check(vars.at18_result==-1 and vars.at18_reason==13 and rows()==ownedBefore)
+browseTick(72);check(vars.at18_preview==2 and B.browseShown[1].i==finalBarrel)
+local builds=mercenaries.ghostBuilds
+browseTick(73,16);check(B.index==finalBarrel and B.recent[1]==finalBarrel and vars.at18_result==1)
+check(mercenaries.ghostBuilds==builds,"confirm should reuse ghost of same model")
+check(not B.shown and rows()==ownedBefore and store[B.tag]==sceneBeforeCatalog)
+vars.at18_catalog=0;vars.at18_panel=0;browseTick(74);check(vars.at18_preview==1 and B.shown[1].i==finalBarrel)
+vars.at18_valid=0;browseTick(75);check(vars.at18_preview==-1 and vars.at18_preview_reason==1 and not B.shown)
+vars.at18_valid=1;browseTick(76);check(vars.at18_preview==1)
+browseTick(77,7);check(vars.at18_result==-1 and vars.at18_reason==10)
+-- Profile is independent of scene storage, survives restart, rejects corruption.
+B:catalogSave();local prefs=store[B.catTag];check(prefs and prefs:find("^AT18CAT1;"))
+B.catalogMap=nil;B:catalogLoad();B:search(B.positions[B.cat])
+check(B.cat==15 and B.lastIndex==finalBarrel and B.recent[1]==finalBarrel and B.matches[1]==finalBarrel)
+store[B.catTag]="AT18CAT1;broken";B.catalogMap=nil;B:catalogLoad()
+check(not B.catWritable);B.catDirty=true;B:catalogSave();check(store[B.catTag]=="AT18CAT1;broken")
+store[B.catTag]=prefs;B.catalogMap=nil;B:catalogLoad()
+-- Missing ghost entity -> explicit reason 3 and no placement. Retry is bounded.
+local realBuild=mercenaries.GhostBuild
+mercenaries.GhostBuild=function(self,parts) realBuild(self,parts);entities[self.GhostParts[1].ent.id]=nil end
+B.ghostKey=nil;B:select(finalBarrel);browseTick(80)
+check(vars.at18_preview==-1 and vars.at18_preview_reason==3 and not B.shown)
+local failedBuilds=mercenaries.ghostBuilds;browseTick(84);check(mercenaries.ghostBuilds==failedBuilds)
+mercenaries.GhostBuild=realBuild;B.failedGhost=nil;browseTick(88);check(vars.at18_preview==1)
+check(rows()==ownedBefore and store[B.tag]==sceneBeforeCatalog)
+print("PASS Rev7 catalog: "..fullCount.." allowed models, live browse, no mutation, categories/search, favorites/recents, preferences, ACK reason 10/13, failed ghost cooldown")
 -- Corrupt scene refuses writes and restore, without deleting saved data.
 B.rows={};B.loaded=false;B.locked=false;store[B.tag]="AT18SC1;bad";B:load();check(B.locked and not B.loaded and store[B.tag]=="AT18SC1;bad")
 print("PASS: actual Lua backend, house proxy count="..count..", placement/move/delete, grouped fence undo/redo, save backup/rollback, grid/search, replay, session ACK/dedup/expiry, corruption; grass footprint, brush/restore history, native snapshot ACK, profile failure/reload")

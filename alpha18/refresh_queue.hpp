@@ -38,6 +38,20 @@ struct Queue {
  std::map<int,Work> due(Time now)const{
   std::map<int,Work> out;for(auto&kv:cells)if(kv.second.dirty&&now>=kv.second.next&&now<kv.second.deadline)out.emplace(kv);return out;
  }
+ // Same eligible set and round-robin ordering as due()+upper_bound,
+ // but do not allocate/copy every dirty cell on every render callback.
+ std::map<int,Work> due_bounded(Time now,int&cursor,size_t limit)const{
+  std::map<int,Work> out;
+  if(cells.empty()||!limit)return out;
+  auto it=cells.upper_bound(cursor);
+  for(size_t checked=0;checked<cells.size()&&out.size()<limit;++checked){
+   if(it==cells.end())it=cells.begin();
+   const auto&c=it->second;
+   if(c.dirty&&now>=c.next&&now<c.deadline){cursor=it->first;out.emplace(*it);}
+   ++it;
+  }
+  return out;
+ }
  bool observe(int key,uint64_t rev,Time now,Scan result){
   auto it=cells.find(key);
   if(it==cells.end()||it->second.rev!=rev||!it->second.dirty)return false; // newer stroke wins
